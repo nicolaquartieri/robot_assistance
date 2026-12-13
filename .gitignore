@@ -1,0 +1,25 @@
+# Build output
+.pio/
+firmware/.pio/
+
+# Secrets: copy firmware/include/secrets.example.h to secrets.h
+firmware/include/secrets.h
+.env
+*.pem
+*.key
+
+# Editor and OS
+.DS_Store
+**/.DS_Store
+.vscode/*
+!.vscode/extensions.json
+firmware/.vscode/*
+!firmware/.vscode/extensions.json
+
+# TARS server runtime data (voice sample and profile, memory, settings, backups, virtualenv)
+server/.venv/
+server/tars_ref.wav
+server/tars_voice_profile.pth
+server/tars_chroma_db/
+server/tars_settings.json
+server/*.bak*

@@ -1,0 +1,10 @@
+# Tested versions, Python 3.11+ on Apple silicon (the M4 Mac)
+coqui-tts==0.28.0
+faster-whisper==1.2.1
+ollama==0.6.5
+chromadb==1.5.9
+fastapi==0.166.0
+uvicorn==0.56.0
+pydantic==2.14.4
+numpy==2.5.5
+torch==2.15.0

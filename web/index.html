@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TARS control</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>TARS</h1>
+  <span id="conn" class="pill">connecting…</span>
+  <span id="state" class="pill"></span>
+</header>
+<nav id="tabs">
+  <button data-tab="control" class="on">Control</button>
+  <button data-tab="camera">Camera</button>
+  <button data-tab="voice">Voice &amp; wake</button>
+  <button data-tab="mind">Persona &amp; memory</button>
+  <button data-tab="system">System</button>
+</nav>
+<div id="toast" role="status"></div>
+
+<main>
+<section id="control" class="tab on">
+  <h2>Face</h2>
+  <div id="emotions" class="grid"></div>
+  <h2>Chimes</h2>
+  <div id="chimes" class="grid"></div>
+  <h2>Talk</h2>
+  <div class="row">
+    <input id="talk" type="text" maxlength="600" placeholder="Type something for TARS…" autocomplete="off">
+  </div>
+  <div class="row">
+    <button id="say">Say it (no AI)</button>
+    <button id="ask" class="primary">Ask TARS</button>
+    <label><input id="silent" type="checkbox" checked> silent (answer shown here)</label>
+  </div>
+  <div id="answer" class="card" hidden>
+    <div class="muted" id="heard"></div>
+    <div id="reply"></div>
+    <img id="replyPhoto" alt="" hidden>
+  </div>
+  <h2>Volume</h2>
+  <div class="row"><input id="volume" type="range" min="0" max="1" step="0.01"><output id="volumeOut"></output></div>
+</section>
+
+<section id="camera" class="tab">
+  <div class="viewer"><img id="view" alt="camera view" hidden><div id="viewHint" class="muted">No picture yet.</div></div>
+  <div class="row">
+    <button id="snap" class="primary">Snapshot</button>
+    <button id="snapSave">Save to card</button>
+    <button id="live">Start live video</button>
+  </div>
+  <h2>Settings</h2>
+  <div class="form">
+    <label>Resolution <select id="res"></select></label>
+    <label>JPEG quality <input id="quality" type="range" min="4" max="63"><output id="qualityOut"></output></label>
+    <label><input id="vflip" type="checkbox"> flip vertically</label>
+    <label><input id="hmirror" type="checkbox"> mirror horizontally</label>
+  </div>
+  <p class="muted">Quality: lower number = sharper and bigger file. Higher resolutions are slower to send. Live video runs at up to 8 frames per second and slows down while TARS is talking to the cloud.</p>
+  <h2>Photos on the card <button id="photosRefresh" class="small">Refresh</button></h2>
+  <div id="photos" class="list"></div>
+</section>
+
+<section id="voice" class="tab">
+  <h2>TARS voice effect</h2>
+  <div class="form" id="fxForm"></div>
+  <h2>Speech model</h2>
+  <div class="form">
+    <label>Model <input id="ttsModel" type="text"></label>
+    <label>Voice <input id="ttsVoice" type="text"></label>
+    <label>Sample rate <input id="ttsRate" type="number" step="1000"></label>
+    <button id="ttsApply">Apply</button>
+  </div>
+  <h2>Wake word "Hey TARS"</h2>
+  <div class="form" id="wakeForm"></div>
+  <p class="muted">Best score since boot: <b id="wakeBest">–</b> / 255 &nbsp; detections: <b id="wakeDet">–</b>. Higher cutoff = fewer false triggers.</p>
+  <div class="row"><button id="testVoice">Hear the voice</button></div>
+</section>
+
+<section id="mind" class="tab">
+  <h2>Persona</h2>
+  <textarea id="persona" rows="16" spellcheck="false"></textarea>
+  <div class="row">
+    <button id="personaSave" class="primary">Save &amp; apply</button>
+    <button id="personaReload">Reload</button>
+    <button id="personaReset" class="danger">Reset to built-in</button>
+  </div>
+  <p class="muted">Saved to /tars/persona.txt on the card. Applies from the next request.</p>
+  <h2>Memory</h2>
+  <div id="facts" class="list"></div>
+  <div class="row">
+    <button id="forgetAll" class="danger">Forget everything</button>
+    <button id="historyClear">Clear conversation</button>
+  </div>
+</section>
+
+<section id="system" class="tab">
+  <h2>Status</h2>
+  <table id="statusTable"></table>
+  <h2>Brain</h2>
+  <div class="form">
+    <label>Answers text and pictures with
+      <select id="brainBackend"><option value="local">Local: TARS server on the Mac</option><option value="cloud">Cloud: OpenRouter</option></select>
+    </label>
+    <label>TARS server <input id="brainUrl" type="text" placeholder="http://192.168.1.25:8000"></label>
+    <div class="row">
+      <button id="brainApply">Apply</button>
+      <button id="brainTest">Test the Mac</button>
+    </div>
+  </div>
+  <p class="muted" id="brainNote">Local covers listening, thinking, memory and the voice, all on the Mac. Cloud has no long-term memory and no cloned voice. Switching is instant and also works with <code>llm local|cloud</code> or <code>/llm</code> in Telegram.</p>
+  <h2>Behaviour</h2>
+  <div class="form">
+    <label>Conversation turns kept <input id="historyTurns" type="number" min="1" max="12"></label>
+    <label><input id="logConv" type="checkbox"> keep conversation text in the log</label>
+    <label>Log size limit (KB) <input id="logMax" type="number" min="32" max="8192"></label>
+    <label>UTC offset (minutes) <input id="tz" type="number" min="-720" max="840"></label>
+    <button id="behaviourApply">Apply</button>
+  </div>
+  <div class="row">
+    <button id="saveAll" class="primary">Save all settings to the card</button>
+  </div>
+  <p class="muted">Changes apply immediately but are lost on reboot until saved.</p>
+  <h2>Log <button id="logRefresh" class="small">Refresh</button></h2>
+  <pre id="log" class="log"></pre>
+  <h2>Web server</h2>
+  <div class="row">
+    <button id="webStop" class="danger">Stop web server</button>
+    <label><input id="webEnabled" type="checkbox"> start at boot (after saving)</label>
+  </div>
+  <p class="muted">After stopping, start it again with <code>web on</code> on the serial console or <code>/web on</code> in Telegram.</p>
+</section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
