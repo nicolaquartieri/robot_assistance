@@ -4,6 +4,7 @@
 #include <WiFi.h>
 #include "yielding_client.h"
 #include <mbedtls/base64.h>
+#include "agent.h"
 #include "audio_out.h"
 #include "camera.h"
 #include "config.h"
@@ -71,8 +72,10 @@ volatile Brain::State stateNow = Brain::State::Idle;
 
 struct Reply {
   String heard, text;
-  bool look = false;  // the answer needs a picture from the camera
+  bool look = false;  // cloud: the answer needs a picture from the camera
   Emotion emotion = Emotion::Neutral;
+  const uint8_t* jpg = nullptr;  // local agent: the frame a take_photo tool grabbed; the camera stays locked until the caller releases it
+  size_t jpgLen = 0;
 };
 
 // Stream that collects an HTTP body (chunked or not) straight into a PSRAM buffer.
@@ -116,6 +119,9 @@ void startRequest(const char* path, const String* localBase = nullptr) {
     http.setConnectTimeout(3000);  // a sleeping or switched-off Mac should fail fast
     http.setTimeout(90000);        // speech to text + the model + the first sentence of speech can take a while on the Mac
     http.addHeader("Content-Type", "application/json");
+#ifdef TARS_SERVER_TOKEN
+    http.addHeader("Authorization", String("Bearer ") + TARS_SERVER_TOKEN);
+#endif
     return;
   }
   http.begin(client, String(API) + path);
@@ -147,32 +153,6 @@ uint8_t* makeWav(const int16_t* pcm16k, size_t samples16k, size_t& wavLen, bool 
   return w;
 }
 
-// Request for the TARS server's /chat: it owns the persona, memory and conversation history, transcribes the audio,
-// and returns {heard, reply, emotion, look}. The firmware only says who is asking and which faces it has.
-void buildLocalRequest(JsonDocument& doc, const Job& j) {
-  doc["session"] = LOCAL_SESSION;
-  JsonArray em = doc["emotions"].to<JsonArray>();
-  for (uint8_t i = 0; i < static_cast<uint8_t>(Emotion::Count); i++) {
-    Emotion e = static_cast<Emotion>(i);
-    if (e != Emotion::Listening && e != Emotion::Scanning) em.add(Eyes::name(e));
-  }
-  if (j.kind == Job::Audio) {
-    doc["audio"] = AUDIO_TOKEN;
-  } else if (j.kind == Job::Look) {
-    doc["prompt"] = String("You just took a picture with your camera (attached). The user asked: \"") + j.text +
-                    "\". Answer as TARS from what you can actually see, in your usual short deadpan style. Set look to false.";
-    doc["heard"] = j.text;
-    doc["image"] = IMAGE_TOKEN;
-  } else if (j.kind == Job::Photo) {
-    doc["prompt"] = String("The user sent you this photo") + (j.text.isEmpty() ? String(".") : String(" with the caption: \"") + j.text + "\".") +
-                    " Describe it or answer as TARS. Set look to false.";
-    doc["heard"] = j.text.isEmpty() ? String("[photo]") : String("[photo] ") + j.text;
-    doc["image"] = IMAGE_TOKEN;
-  } else {
-    doc["prompt"] = j.text;
-  }
-}
-
 void buildRequest(JsonDocument& doc, const Job& j) {
   doc["model"] = LLM_MODEL;
   doc["max_tokens"] = LLM_MAX_TOKENS;
@@ -181,7 +161,9 @@ void buildRequest(JsonDocument& doc, const Job& j) {
   JsonArray msgs = doc["messages"].to<JsonArray>();
   JsonObject sys = msgs.add<JsonObject>();
   sys["role"] = "system";
-  sys["content"] = Settings::persona();
+  const String persona = Settings::persona();
+  // An older persona.txt already has its own "Output:" section; otherwise add the cloud output rules.
+  sys["content"] = persona.indexOf("Output:") >= 0 ? persona : persona + "\n" + CLOUD_RULES;
   for (int i = 0; i < histCount; i++) {
     JsonObject u = msgs.add<JsonObject>();
     u["role"] = "user";
@@ -258,30 +240,42 @@ Chord chordFor(Emotion e, bool& has) {
   }
 }
 
-Err chat(const Job& j, Reply& out) {
-  const uint32_t tStart = millis();
-  const bool audio = j.kind == Job::Audio;
-  const bool local = useLocal;
-  String lurl;
-  if (local) localCfg(lurl);
-  lastWasLocal = local;
-  JsonDocument doc;
-  if (local) buildLocalRequest(doc, j);
-  else buildRequest(doc, j);
-
+// Splices a base64-encoded blob into the serialized request where `token` sits (audio and pictures are too big for
+// ArduinoJson). Without a blob the serialized JSON is returned as it is. The result is in PSRAM; the caller frees it.
+uint8_t* serializeBody(const JsonDocument& doc, const char* token, const uint8_t* blob, size_t blobLen, size_t& bodyLen) {
   const size_t jsonLen = measureJson(doc);
   char* tmp = (char*)ps_malloc(jsonLen + 1);
-  if (!tmp) { Serial.println("brain: out of PSRAM"); return Err::Internal; }
+  if (!tmp) { Serial.println("brain: out of PSRAM"); return nullptr; }
   serializeJson(doc, tmp, jsonLen + 1);
+  if (!token) { bodyLen = jsonLen; return (uint8_t*)tmp; }
+  char* at = blob ? strstr(tmp, token) : nullptr;
+  if (!blob || !at) { free(tmp); Serial.println("brain: attachment prep failed"); return nullptr; }
+  const size_t b64cap = 4 * ((blobLen + 2) / 3) + 1;
+  size_t b64len = 0;
+  const size_t prefix = at - tmp, suffix = jsonLen - prefix - strlen(token);
+  uint8_t* body = (uint8_t*)ps_malloc(prefix + b64cap + suffix);
+  if (!body) { free(tmp); Serial.println("brain: out of PSRAM"); return nullptr; }
+  memcpy(body, tmp, prefix);
+  mbedtls_base64_encode(body + prefix, b64cap, &b64len, blob, blobLen);
+  memcpy(body + prefix + b64len, at + strlen(token), suffix);
+  bodyLen = prefix + b64len + suffix;
+  free(tmp);
+  return body;
+}
 
-  uint8_t* body = nullptr;
-  size_t bodyLen = 0;
+// OpenRouter chat completion (cloud brain).
+Err chat(const Job& j, Reply& out) {
+  const uint32_t tStart = millis();
+  lastWasLocal = false;
+  JsonDocument doc;
+  buildRequest(doc, j);
+
   uint8_t* wav = nullptr;
-  const uint8_t* blob = nullptr;  // base64-encoded into the request where the placeholder sits
+  const uint8_t* blob = nullptr;
   size_t blobLen = 0;
   const char* token = nullptr;
-  if (audio) {
-    wav = makeWav(j.pcm, j.samples, blobLen, local);
+  if (j.kind == Job::Audio) {
+    wav = makeWav(j.pcm, j.samples, blobLen, false);
     blob = wav;
     token = AUDIO_TOKEN;
   } else if (j.kind == Job::Look || j.kind == Job::Photo) {
@@ -289,54 +283,32 @@ Err chat(const Job& j, Reply& out) {
     blobLen = j.imgLen;
     token = IMAGE_TOKEN;
   }
-  if (token) {
-    char* at = blob ? strstr(tmp, token) : nullptr;
-    if (!blob || !at) { free(tmp); free(wav); Serial.println("brain: attachment prep failed"); return Err::Internal; }
-    size_t b64cap = 4 * ((blobLen + 2) / 3) + 1, b64len = 0;
-    const size_t prefix = at - tmp, suffix = jsonLen - prefix - strlen(token);
-    body = (uint8_t*)ps_malloc(prefix + b64cap + suffix);
-    if (!body) { free(tmp); free(wav); Serial.println("brain: out of PSRAM"); return Err::Internal; }
-    memcpy(body, tmp, prefix);
-    mbedtls_base64_encode(body + prefix, b64cap, &b64len, blob, blobLen);
-    memcpy(body + prefix + b64len, at + strlen(token), suffix);
-    bodyLen = prefix + b64len + suffix;
-    free(wav);
-    free(tmp);
-  } else {
-    body = (uint8_t*)tmp;
-    bodyLen = jsonLen;
-  }
+  size_t bodyLen = 0;
+  uint8_t* body = serializeBody(doc, token, blob, blobLen, bodyLen);
+  free(wav);
+  if (!body) return Err::Internal;
 
   const uint32_t t0 = millis();
-  startRequest(local ? "/chat" : "/chat/completions", local ? &lurl : nullptr);
-  const bool wasConnected = local ? false : client.connected();
+  startRequest("/chat/completions");
+  const bool wasConnected = client.connected();
   int code = http.POST(body, bodyLen);
-  const uint32_t tPost = millis();  // upload finished and response headers received
+  const uint32_t tPost = millis();
   String resp = code > 0 ? http.getString() : String();
   http.end();
   free(body);
   const uint32_t ms = millis() - t0;
-  Serial.printf("LLM %s timing: prep %lu ms | POST %u KB, upload + model %lu ms | read reply %lu ms | conn %s | RSSI %d\n",
-                local ? "local" : "cloud", (unsigned long)(t0 - tStart), (unsigned)(bodyLen / 1024), (unsigned long)(tPost - t0),
+  Serial.printf("LLM cloud timing: prep %lu ms | POST %u KB, upload + model %lu ms | read reply %lu ms | conn %s | RSSI %d\n",
+                (unsigned long)(t0 - tStart), (unsigned)(bodyLen / 1024), (unsigned long)(tPost - t0),
                 (unsigned long)(millis() - tPost), wasConnected ? "reused" : "new", WiFi.RSSI());
 
   if (code != 200) {
     Serial.printf("LLM error: HTTP %d (%s)\n%s\n", code, code < 0 ? HTTPClient::errorToString(code).c_str() : "",
                   resp.substring(0, 300).c_str());
-    Store::event("LLM error (%s): HTTP %d %s", local ? "local" : "cloud", code, code < 0 ? HTTPClient::errorToString(code).c_str() : "");
+    Store::event("LLM error (cloud): HTTP %d %s", code, code < 0 ? HTTPClient::errorToString(code).c_str() : "");
     return classify(code);
   }
   JsonDocument r;
   if (deserializeJson(r, resp)) { Serial.println("LLM: bad response JSON"); return Err::BadReply; }
-  if (local) {
-    out.heard = r["heard"].as<String>();
-    out.text = r["reply"].as<String>();
-    out.look = r["look"] | false;
-    if (!Eyes::parse(r["emotion"].as<String>(), out.emotion)) out.emotion = Emotion::Neutral;
-    memCount = r["memories"] | memCount;
-    Serial.printf("LLM local %lu ms | %d fact(s) remembered\n", (unsigned long)ms, memCount);
-    return out.text.isEmpty() ? Err::BadReply : Err::Ok;
-  }
   const char* content = r["choices"][0]["message"]["content"];
   JsonDocument c;
   if (!content || deserializeJson(c, content)) {
@@ -350,6 +322,138 @@ Err chat(const Job& j, Reply& out) {
   Serial.printf("LLM cloud %lu ms | tokens in %d out %d | cost $%.5f\n", (unsigned long)ms,
                 r["usage"]["prompt_tokens"].as<int>(), r["usage"]["completion_tokens"].as<int>(),
                 r["usage"]["cost"].as<float>());
+  return out.text.isEmpty() ? Err::BadReply : Err::Ok;
+}
+
+// One POST to the TARS server's agent endpoints, retried once when the network or the server hiccups.
+// The caller guarantees a retry is harmless: /agent has not run anything yet, and a replayed /agent/confirm only
+// fails with 404 (the turn is consumed), it never repeats a hardware action.
+Err agentPost(const char* path, const uint8_t* body, size_t len, JsonDocument& r) {
+  String lurl;
+  localCfg(lurl);
+  Err e = Err::Internal;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    const uint32_t t0 = millis();
+    startRequest(path, &lurl);
+    int code = http.POST((uint8_t*)body, len);
+    const uint32_t tPost = millis();
+    String resp = code > 0 ? http.getString() : String();
+    http.end();
+    Serial.printf("agent %s: POST %u KB, %lu ms to the answer | RSSI %d | HTTP %d\n", path, (unsigned)(len / 1024),
+                  (unsigned long)(tPost - t0), WiFi.RSSI(), code);
+    if (code == 200) {
+      if (deserializeJson(r, resp)) { Serial.println("agent: bad response JSON"); return Err::BadReply; }
+      return Err::Ok;
+    }
+    Serial.printf("agent error: HTTP %d (%s)\n%s\n", code, code < 0 ? HTTPClient::errorToString(code).c_str() : "", resp.substring(0, 300).c_str());
+    Store::event("agent %s error: HTTP %d %s", path, code, code < 0 ? HTTPClient::errorToString(code).c_str() : "");
+    e = classify(code);
+    if (!transient(e)) break;
+    vTaskDelay(pdMS_TO_TICKS(600));
+  }
+  return e;
+}
+
+void readAnswer(JsonVariantConst r, Reply& out) {
+  out.text = r["reply"].as<String>();
+  if (!Eyes::parse(r["emotion"].as<String>(), out.emotion)) out.emotion = Emotion::Neutral;
+  memCount = r["memories"] | memCount;
+}
+
+// Local brain: the whole turn is at most two WiFi requests. Request 1 sends the persona, the tool list, the sensor
+// snapshot and the user's words; if the model wants hardware, the tools run here and request 2 reports what happened.
+Err agentTurn(const Job& j, bool remote, Reply& out) {
+  lastWasLocal = true;
+  const uint32_t tStart = millis();
+  JsonDocument doc;
+  doc["session"] = LOCAL_SESSION;
+  doc["system"] = Agent::system();
+  doc["tools"] = serialized(Agent::toolsJson());
+  JsonArray em = doc["emotions"].to<JsonArray>();
+  for (uint8_t i = 0; i < static_cast<uint8_t>(Emotion::Count); i++) {
+    Emotion e = static_cast<Emotion>(i);
+    if (e != Emotion::Listening && e != Emotion::Scanning) em.add(Eyes::name(e));
+  }
+  Agent::snapshot(doc["snapshot"].to<JsonObject>(), remote ? "chat" : j.kind == Job::Audio ? "voice" : "console");
+
+  uint8_t* wav = nullptr;
+  const uint8_t* blob = nullptr;
+  size_t blobLen = 0;
+  const char* token = nullptr;
+  if (j.kind == Job::Audio) {
+    doc["audio"] = AUDIO_TOKEN;
+    wav = makeWav(j.pcm, j.samples, blobLen, true);  // 16 kHz: the Mac's Whisper hears better and the LAN has bandwidth to spare
+    blob = wav;
+    token = AUDIO_TOKEN;
+  } else if (j.kind == Job::Photo) {
+    doc["prompt"] = String("The user sent you this photo") + (j.text.isEmpty() ? String(".") : String(" with the caption: \"") + j.text + "\".") +
+                    " Describe it or answer as TARS.";
+    doc["heard"] = j.text.isEmpty() ? String("[photo]") : String("[photo] ") + j.text;
+    doc["image"] = IMAGE_TOKEN;
+    blob = j.img;
+    blobLen = j.imgLen;
+    token = IMAGE_TOKEN;
+  } else {
+    doc["prompt"] = j.text;
+  }
+  size_t bodyLen = 0;
+  uint8_t* body = serializeBody(doc, token, blob, blobLen, bodyLen);
+  free(wav);
+  if (!body) return Err::Internal;
+
+  JsonDocument r1;
+  Err e = agentPost("/agent", body, bodyLen, r1);
+  free(body);
+  if (e != Err::Ok) return e;
+
+  out.heard = r1["heard"].as<String>();
+  readAnswer(r1, out);
+  JsonArray calls = r1["tool_calls"];
+  if (calls.isNull() || calls.size() == 0) {
+    Serial.printf("LLM local %lu ms | %d fact(s) remembered\n", (unsigned long)(millis() - tStart), memCount);
+    return out.text.isEmpty() ? Err::BadReply : Err::Ok;
+  }
+
+  // Hardware phase: nothing here touches the network.
+  const String pid = r1["pending_id"].as<String>();
+  Serial.printf("agent: %u tool call(s) requested\n", (unsigned)calls.size());
+  JsonDocument d2;
+  d2["pending_id"] = pid;
+  JsonArray results = d2["results"].to<JsonArray>();
+  const uint8_t* jpg = nullptr;
+  size_t jpgLen = 0;
+  for (JsonObject c : calls) {
+    const String name = c["name"].as<String>();
+    Agent::Outcome o;
+    if (jpg && name == "take_photo") {
+      o.ok = true;
+      o.result = "the picture was already taken for this turn";
+    } else {
+      o = Agent::run(name, c["arguments"], remote);
+      if (o.jpg) { jpg = o.jpg; jpgLen = o.jpgLen; }
+    }
+    JsonObject res = results.add<JsonObject>();
+    res["id"] = c["id"];
+    res["name"] = name;
+    res["ok"] = o.ok;
+    res["result"] = o.result;
+  }
+  if (jpg) d2["image"] = IMAGE_TOKEN;
+
+  size_t len2 = 0;
+  uint8_t* body2 = serializeBody(d2, jpg ? IMAGE_TOKEN : nullptr, jpg, jpgLen, len2);
+  if (!body2) { if (jpg) Camera::release(); return Err::Internal; }
+  JsonDocument r2;
+  e = agentPost("/agent/confirm", body2, len2, r2);
+  free(body2);
+  if (e != Err::Ok) { if (jpg) Camera::release(); return e; }
+
+  readAnswer(r2, out);
+  if (jpg) {
+    if (remote) { out.jpg = jpg; out.jpgLen = jpgLen; }  // the caller sends it to the chat and releases the camera
+    else Camera::release();
+  }
+  Serial.printf("LLM local %lu ms (2 requests) | %d fact(s) remembered\n", (unsigned long)(millis() - tStart), memCount);
   return out.text.isEmpty() ? Err::BadReply : Err::Ok;
 }
 
@@ -545,14 +649,15 @@ void process() {
     Eyes::set(Emotion::Thinking);
     if (!remote) Audio::play(Chord::Thinking);
     Reply r;
-    e = chatRetry(job, r);
+    const bool local = useLocal;
+    e = local ? agentTurn(job, remote, r) : chatRetry(job, r);
     if (e != Err::Ok) { failJob(e, remote); return; }
 
-    const uint8_t* jpg = nullptr;
-    size_t len = 0;
-    bool shot = false;  // a remote reply gets the frame too, so it stays held until the reply is handed over
-    // The model asked to look: take a picture and answer again with the image attached.
-    if (r.look && (job.kind == Job::Text || job.kind == Job::Audio)) {
+    const uint8_t* jpg = r.jpg;  // local: a take_photo tool already grabbed it
+    size_t len = r.jpgLen;
+    bool shot = remote && jpg;  // a remote reply gets the frame too, so it stays held until the reply is handed over
+    // Cloud: the model asked to look, so take a picture and answer again with the image attached.
+    if (!local && r.look && (job.kind == Job::Text || job.kind == Job::Audio)) {
       const String heard = job.kind == Job::Audio ? r.heard : job.text;
       Serial.printf("brain: looking (\"%s\")\n", heard.c_str());
       Eyes::set(Emotion::Scanning);
@@ -766,6 +871,9 @@ int serverCall(const char* path, const String* body, JsonDocument& out, uint32_t
   h.setConnectTimeout(3000);
   h.setTimeout(timeoutMs);
   h.addHeader("Content-Type", "application/json");
+#ifdef TARS_SERVER_TOKEN
+  h.addHeader("Authorization", String("Bearer ") + TARS_SERVER_TOKEN);
+#endif
   const int code = body ? h.POST(*body) : h.GET();
   if (code > 0) deserializeJson(out, h.getStream());
   h.end();

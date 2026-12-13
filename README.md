@@ -11,6 +11,7 @@ The thinking can happen in two places, and you switch between them at any time:
 
 - Wake word "Hey TARS" runs on the chip (microWakeWord, TFLite Micro). A push-to-talk button is the fallback.
 - OLED eyes with 17 emotions that follow the conversation, plus short synthesized chimes.
+- Agent: the model can act on the hardware (take or save a photo, change the volume, voice effect or wake word) and only remembers actions that were confirmed.
 - Camera: ask "what do you see?" and the model asks for a picture and answers from it. Pictures can also be sent to Telegram.
 - Spoken answers with a deep "TARS" voice effect.
 - Telegram bot, serial console and a web control panel (settings, camera view, persona, memory).
@@ -52,16 +53,17 @@ Format it FAT32, create `/tars/web/` and copy `web/index.html`, `web/app.js` and
 Requirements: a Mac (or Linux) with enough memory for a 12B model, [Ollama](https://ollama.com), Python 3.11+, and a few seconds of a voice sample for the voice clone.
 
 ```bash
-ollama pull gemma3:12b
+ollama pull gemma4:12b
 ollama pull nomic-embed-text
 cd server
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 # put a clean 10-30 s voice sample next to the script as tars_ref.wav
-python tars_server.py
+openssl rand -hex 24                 # make a token and note it: it also goes in secrets.h
+TARS_TOKEN=<that token> python tars_server.py
 ```
 
-The server listens on port 8000. By default it uses an Ollama model called `tars` (a persona built on `gemma3:12b`). Create it from your own Modelfile, or change `MODEL_NAME` in `tars_server.py`. On Apple silicon the voice runs on the GPU; set `TARS_TTS_DEVICE=cpu` to force the CPU.
+The server listens on port 8000 and uses the stock `gemma4:12b` model, so there is nothing to build: the robot sends its own persona, tools and sensor readings with each request (set `TARS_MODEL` to use another Ollama model). Add `#define TARS_SERVER_TOKEN "<the same token>"` to `firmware/include/secrets.h`. On Apple silicon the voice runs on the GPU; set `TARS_TTS_DEVICE=cpu` to force the CPU.
 
 Point the robot at it: edit `LLM_LOCAL_URL` in `firmware/include/config.h`, or use the console (`llm url http://<your-computer-ip>:8000`) or the System tab of the web panel, then run `llm test`. Switch backends any time with `llm local` and `llm cloud`.
 

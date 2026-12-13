@@ -2,287 +2,324 @@
 
 Complete reference with `curl` examples, every request field and every reply field, for the endpoints on your MacBook Pro (`192.168.1.25`).
 
-* Section 1: the TARS server (`tars_server.py`, port **8000**). This is what the desk robot and your iPhone Shortcut use. It adds ChromaDB long-term memory, the Humor/Honesty/Discretion settings, Whisper speech-to-text and Bill Irwin's cloned XTTS-v2 voice (running on the M4 GPU, `TARS_TTS_DEVICE=cpu` forces the CPU).
-* Section 2: Ollama directly (port **11434**), without memory or voice. The robot does not use it any more.
+* Section 1: the TARS server (`tars_server.py`, port **8000**). The desk robot, your iPhone Shortcut and any script use it. It adds ChromaDB long-term memory, the Humor/Honesty/Discretion settings, Whisper speech-to-text and Bill Irwin's cloned XTTS-v2 voice (on the M4 GPU; `TARS_TTS_DEVICE=cpu` forces the CPU). The model is the stock `gemma4:12b` (`TARS_MODEL`).
+* Section 2: Ollama directly (port **11434**), without memory or voice. The robot does not use it.
 
-There is no authentication: keep both ports LAN-only.
+## Authentication
+
+Set `TARS_TOKEN` when you start the server. Then every **robot endpoint** needs the header `Authorization: Bearer <token>`, and a missing or wrong token gets `401 {"detail": "missing or wrong token"}`:
+
+| Needs the token | Open (no token) |
+|---|---|
+| `POST /agent`, `POST /agent/confirm`, `GET /memory`, `POST /memory/forget`, `POST /history/clear` | `POST /chat`, `POST /ask`, `GET /health`, `GET /docs` |
+
+Without `TARS_TOKEN` the server accepts everyone. The token travels in plain text over HTTP, so this protects against other devices on your network, not against someone sniffing your WiFi. Keep both ports LAN-only. On the robot the same value is `TARS_SERVER_TOKEN` in `secrets.h`.
+
+In the examples below, `$TOKEN` is that token (`export TOKEN=...`).
 
 ---
 
 ## 1. TARS Voice & Memory Server (`http://192.168.1.25:8000`)
 
-### 1.0 The request body (shared by `/chat` and `/ask`)
+### 1.0 How a robot turn works (the agent flow)
 
-Both endpoints take the same JSON object. Every field is optional on its own, but each endpoint needs at least one of the fields it reads.
+The robot defines the agent (persona, tools, sensors); the server only runs the model and the memory. A turn is at most two WiFi requests:
 
-| Field | Type | Default | Used by | Meaning |
-|---|---|---|---|---|
-| `prompt` | string | none | `/chat`, `/ask` | The user's text. Optional when `audio` is sent. |
-| `audio` | string | none | `/chat` (robot mode) | Base64 of a **WAV** file (16-bit mono PCM, any rate, 16 kHz recommended). Transcribed with Whisper `base.en`. If both `audio` and `prompt` are sent, the audio wins. |
-| `image` | string | none | `/chat` (robot mode) | Base64 of a JPEG attached to this turn. The model answers from it. |
-| `heard` | string | none | `/chat` (robot mode) | What to store in history and memory as the user's message when it differs from `prompt`. Example: the prompt is "describe the picture" but the stored line is the earlier spoken question. |
-| `session` | string | `"default"` | `/chat`, `/ask`, `/history/clear` | Name of the conversation history. Each session keeps its own last 10 messages. The robot uses `"tars"`, the iPhone uses `"default"`. Long-term memory (ChromaDB) is shared by all sessions. |
-| `emotions` | array of strings | none | `/chat` | The faces the client can show. **Sending it switches `/chat` to robot mode** (structured reply with `emotion` and `look`). Without it `/chat` is the plain text endpoint. |
-| `say` | string | none | `/ask` | Speak exactly this text: no model, no history, no memory. |
-| `format` | string | `"wav"` | `/ask` | `"wav"`: 44-byte header followed by PCM. `"pcm"`: raw PCM, no header. |
+1. `POST /agent`: the robot sends its persona, tool list, sensor snapshot and the user's words (text or audio, optionally a picture). The server recalls memories, runs the model and answers with either the final reply, or hardware `tool_calls` and a `pending_id`.
+2. The robot runs the tools on its own hardware (no network) and records what happened.
+3. `POST /agent/confirm`: the robot reports the results (and the picture, if a tool took one). The server gets the final answer from the model and **only now updates memory** (and only if at least one tool succeeded).
+4. `POST /ask {"say": reply}`: the voice, downloaded as audio.
 
-Audio format of every `/ask` reply: **24 000 Hz, 16-bit signed little-endian, mono**.
-
-The robot sends these 17 emotions: `neutral, happy, sad, angry, curious, confused, thinking, sleepy, surprised, listening, laughing, love, wink, smug, skeptical, scared, scanning`. The server only accepts values from the list you send and falls back to `neutral`.
-
-Errors use FastAPI's shape `{"detail": "..."}`:
-
-| Status | When |
-|---|---|
-| 422 | Missing or malformed field (no `prompt`/`audio`, empty `say`, bad `n`). |
-| 404 | `POST /memory/forget` with a number that does not exist. |
-| 500 | Model or speech-to-text failure (check the server terminal). |
+If no hardware is needed, step 1 returns the final reply and steps 2 and 3 are skipped. A pending turn expires after **90 seconds**.
 
 ---
 
-### 1.1 `POST /chat` — plain text reply (iPhone, terminals, automations)
-* **URL:** `http://192.168.1.25:8000/chat`
-* **Description:** Memory retrieval, rolling history and background fact extraction, no voice. Used when `emotions` is **not** sent.
-* **Request fields:** `prompt` (required), `session` (optional).
-* **Request Example:**
+### 1.1 `POST /agent`: request 1 of a turn (token)
+
+* **URL:** `http://192.168.1.25:8000/agent`
+* **Request fields:**
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `system` | string | yes | The agent definition: persona and output rules. Owned by the robot's firmware. |
+| `tools` | array | no | Hardware tools in OpenAI/Ollama function format (`{"type":"function","function":{"name","description","parameters"}}`). Owned by the firmware. The server adds its own `recall_memory` tool on top. Empty or missing: the model can only answer. |
+| `emotions` | array of strings | no (default `["neutral"]`) | The faces the robot can show. The reply's `emotion` is always one of these. |
+| `prompt` | string | one of `prompt` / `audio` / `image` | Typed text. |
+| `audio` | string | | Base64 of a **WAV** file (16-bit mono PCM, 16 kHz recommended), transcribed with Whisper `base.en`. If both `audio` and `prompt` are sent, the audio wins. |
+| `image` | string | | Base64 JPEG the user sent (for example a Telegram photo). |
+| `heard` | string | no | What to keep as the user's message in history and memory when it differs from `prompt`. |
+| `snapshot` | object | no | Sensor and device state at the start of the turn. Free-form: the server shows it to the model as "Robot state". |
+| `session` | string | no (default `"tars"`) | Conversation history to use. Long-term memory is shared by all sessions. |
+
+* **Request Example** (text, with the five tools the robot defines today, shortened persona):
 ```bash
-curl -X POST http://192.168.1.25:8000/chat \
-  -H "Content-Type: application/json" \
-  -d '{"prompt": "What is my name and what is your current humor setting?"}'
-```
-* **Response fields:**
-
-| Field | Type | Meaning |
-|---|---|---|
-| `reply` | string | TARS's answer. |
-| `settings` | object | Current `Humor`, `Honesty`, `Discretion` (percent strings). |
-
-* **Response Example:**
-```json
-{
-  "reply": "Your name is Nicolas. My humor setting is currently at 90 percent, which explains why I am still answering obvious questions.",
-  "settings": { "Humor": "90%", "Honesty": "90%", "Discretion": "85%" }
-}
-```
-
----
-
-### 1.2 `POST /chat` — robot mode (text, voice or picture in, structured reply out)
-* **Description:** Triggered by sending `emotions`. The model is told it is a desk robot: it answers with at most two short spoken sentences, picks an expression and may ask for the camera. Whisper transcribes `audio`. The model runs with a JSON schema, so the reply is always valid.
-* **Request fields:** `emotions` (required), and at least one of `prompt` / `audio`. Optional: `image`, `heard`, `session`.
-
-**a) Text question**
-```bash
-curl -X POST http://192.168.1.25:8000/chat \
-  -H "Content-Type: application/json" \
+curl -X POST http://192.168.1.25:8000/agent \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{
     "session": "tars",
-    "emotions": ["neutral","happy","sad","angry","curious","confused","thinking","sleepy","surprised","listening","laughing","love","wink","smug","skeptical","scared","scanning"],
-    "prompt": "What is two plus two?"
+    "system": "You are TARS, the former Marine Corps robot ... Output: the reply is JSON with \"actions\", \"text\" and \"emotion\" ...",
+    "emotions": ["neutral","happy","sad","angry","curious","confused","thinking","sleepy","surprised","laughing","love","wink","smug","skeptical","scared"],
+    "snapshot": {"trigger":"voice","uptime_s":900,"wifi_rssi_dbm":-55,"volume_percent":50,"voice_effect":true,
+                 "wake_word_enabled":true,"mic_level_percent":3,"button_pressed":false,"sd_card":true,
+                 "camera_resolution":"vga","clock":"20261213_101500"},
+    "tools": [
+      {"type":"function","function":{"name":"take_photo","description":"Take a picture with the camera and look at it.","parameters":{"type":"object","properties":{},"required":[]}}},
+      {"type":"function","function":{"name":"set_volume","description":"Set the speaker volume.","parameters":{"type":"object","properties":{"percent":{"type":"integer","minimum":0,"maximum":100}},"required":["percent"]}}}
+    ],
+    "prompt": "Set the volume to 30 percent."
   }'
 ```
-
-**b) Spoken question** (`audio` is the base64 of a WAV file)
-```bash
-AUDIO=$(base64 -i question.wav | tr -d '\n')
-curl -X POST http://192.168.1.25:8000/chat \
-  -H "Content-Type: application/json" \
-  -d "{\"session\":\"tars\",\"emotions\":[\"neutral\",\"happy\",\"smug\"],\"audio\":\"$AUDIO\"}"
-```
-
-**c) Camera follow-up** (the picture is attached and `heard` keeps the original question in history)
-```bash
-IMG=$(base64 -i photo.jpg | tr -d '\n')
-curl -X POST http://192.168.1.25:8000/chat \
-  -H "Content-Type: application/json" \
-  -d "{\"session\":\"tars\",\"emotions\":[\"neutral\",\"curious\"],\"prompt\":\"What do you see?\",\"heard\":\"What do you see?\",\"image\":\"$IMG\"}"
-```
+Spoken question instead of text: replace `prompt` with `"audio": "'"$(base64 -i question.wav | tr -d '\n')"'"`. A picture the user sent: add `"image": "<base64 jpeg>"` and a `prompt`.
 
 * **Response fields:**
 
 | Field | Type | Meaning |
 |---|---|---|
-| `heard` | string | What the user said: the Whisper transcript when `audio` was sent, otherwise `heard`/`prompt`. Empty string when the audio had no intelligible speech (then `reply` is also empty). |
-| `reply` | string | What TARS says aloud. Send it to `/ask` with `say` to hear it. Empty if nothing was heard. |
-| `emotion` | string | One of the `emotions` you sent (`neutral` if the model picked something else). |
-| `look` | boolean | `true` means "I need the camera": `reply` is only a filler like "Scanning.". Take a photo and call `/chat` again with `image`. Always `false` when an `image` was sent. A `look: true` turn is **not** saved to history or memory. |
+| `heard` | string | What the user said: the Whisper transcript when `audio` was sent. Empty string when the audio held no intelligible speech (then `reply` is empty too and nothing is stored). |
+| `reply` | string | The final answer to speak. **Empty when `tool_calls` is non-empty** (the answer comes from `/agent/confirm`). |
+| `emotion` | string | One of `emotions` (`neutral` when the model picked something else). |
+| `tool_calls` | array | Hardware actions to run, each `{"id": "c1", "name": "set_volume", "arguments": {"percent": 30}}`. Empty array when none. |
+| `pending_id` | string or null | Pass it to `/agent/confirm`. `null` when `tool_calls` is empty. |
 | `memories` | integer | Number of facts in long-term memory. |
 | `settings` | object | Current `Humor`, `Honesty`, `Discretion`. |
 
-* **Response Example (a):**
+* **Response Example, hardware needed** (about 4 s):
 ```json
 {
-  "heard": "What is two plus two?",
-  "reply": "Four. I would have used the whole sentence, but you are in a hurry.",
+  "heard": "Set the volume to 30 percent.",
+  "reply": "",
+  "emotion": "thinking",
+  "pending_id": "23468e3ea317",
+  "tool_calls": [ { "id": "c1", "name": "set_volume", "arguments": { "percent": 30 } } ],
+  "memories": 9,
+  "settings": { "Humor": "75%", "Honesty": "90%", "Discretion": "85%" }
+}
+```
+* **Response Example, no hardware** (the turn is complete; memory is updated in the background):
+```json
+{
+  "heard": "What is my favourite colour?",
+  "reply": "Your favorite color is green. I have a very reliable memory for such data.",
   "emotion": "smug",
-  "look": false,
-  "memories": 4,
-  "settings": { "Humor": "90%", "Honesty": "90%", "Discretion": "85%" }
+  "tool_calls": [],
+  "pending_id": null,
+  "memories": 10,
+  "settings": { "Humor": "75%", "Honesty": "90%", "Discretion": "85%" }
 }
 ```
-* **Response Example (b), a spoken sentence that also stores a fact:**
+* **Response Example, several actions in one request** ("Turn off the voice effect and the wake word"):
 ```json
 {
-  "heard": "Hello Taz, remember that my cat is called Luna.",
-  "reply": "Noted. Luna, the cat. I will try to contain my excitement.",
+  "heard": "Turn off the voice effect and the wake word.",
+  "reply": "",
   "emotion": "neutral",
-  "look": false,
-  "memories": 5,
-  "settings": { "Humor": "90%", "Honesty": "90%", "Discretion": "85%" }
+  "pending_id": "d222396ad371",
+  "tool_calls": [
+    { "id": "c1", "name": "set_voice_effect", "arguments": { "enabled": false } },
+    { "id": "c2", "name": "set_wake_word",    "arguments": { "enabled": false } }
+  ],
+  "memories": 9,
+  "settings": { "Humor": "75%", "Honesty": "90%", "Discretion": "85%" }
 }
 ```
-The fact is extracted in the background after the reply, so `memories` may grow by one a few seconds after the response.
-* **Response Example, the model wants the camera:**
-```json
-{
-  "heard": "What do you see?",
-  "reply": "Scanning.",
-  "emotion": "scanning",
-  "look": true,
-  "memories": 5,
-  "settings": { "Humor": "90%", "Honesty": "90%", "Discretion": "85%" }
-}
-```
-* **Response Example (c), after the picture:**
-```json
-{
-  "heard": "What do you see?",
-  "reply": "A desk, a cup of coffee and a very optimistic plant.",
-  "emotion": "curious",
-  "look": false,
-  "memories": 5,
-  "settings": { "Humor": "90%", "Honesty": "90%", "Discretion": "85%" }
-}
-```
+* **Response Example, the camera** ("What do you see?"): `tool_calls` holds `{"id":"c1","name":"take_photo","arguments":{}}`; the picture goes back in the confirm request.
 * **Response Example, silence or noise in `audio`:**
 ```json
-{ "heard": "", "reply": "", "emotion": "neutral", "look": false, "memories": 5,
-  "settings": { "Humor": "90%", "Honesty": "90%", "Discretion": "85%" } }
+{ "heard": "", "reply": "", "emotion": "neutral", "tool_calls": [], "pending_id": null, "memories": 9 }
 ```
-* **Typical time:** about 5 to 6 seconds for text or voice, about 10 seconds with a picture.
+* **Errors:** `401` bad or missing token; `422 {"detail":"nothing to answer: send prompt, audio or image"}`; `500` model or speech-to-text failure (see the server terminal).
 
 ---
 
-### 1.3 `POST /ask` — voice (Bill Irwin's cloned voice)
+### 1.2 `POST /agent/confirm`: request 2, the tool results (token)
+
+* **URL:** `http://192.168.1.25:8000/agent/confirm`
+* **Request fields:**
+
+| Field | Type | Required | Meaning |
+|---|---|---|---|
+| `pending_id` | string | yes | From `/agent`. Valid once, for 90 seconds. |
+| `results` | array | yes | One entry per tool call (see below). |
+| `image` | string | no | Base64 JPEG when a tool took a picture (`take_photo`). The model answers from it. |
+
+Each `results` entry:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | The `id` from `tool_calls` (`"c1"`). If missing, the entry is matched by `name`. |
+| `name` | string | The tool name. |
+| `ok` | boolean | Did it work? `false` makes the model say plainly that it failed. A call with no entry counts as failed. |
+| `result` | string | What the robot observed, for example `volume is now 30 percent`. The model reads it. |
+
+* **Request Example:**
+```bash
+curl -X POST http://192.168.1.25:8000/agent/confirm \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{
+    "pending_id": "23468e3ea317",
+    "results": [ { "id": "c1", "name": "set_volume", "ok": true, "result": "volume is now 30 percent" } ]
+  }'
+```
+Camera example: `"results":[{"id":"c1","name":"take_photo","ok":true,"result":"picture taken, it is attached below"}], "image":"<base64 jpeg>"`.
+
+* **Response fields:** `reply` (the final answer to speak), `emotion`, `memories`, `settings`. There are never more `tool_calls`: the confirm step only answers, so a turn can never exceed two requests.
+* **Response Example, success** (about 3 s):
+```json
+{
+  "reply": "Volume set to thirty percent. My internal systems are now compliant with your request.",
+  "emotion": "neutral",
+  "memories": 9,
+  "settings": { "Humor": "75%", "Honesty": "90%", "Discretion": "85%" }
+}
+```
+* **Response Example, a tool failed** (`"ok": false, "result": "the amplifier did not respond"`):
+```json
+{
+  "reply": "The volume adjustment failed because the amplifier did not respond. It appears my hardware is experiencing a momentary lapse in cooperation.",
+  "emotion": "skeptical",
+  "memories": 9,
+  "settings": { "Humor": "75%", "Honesty": "90%", "Discretion": "85%" }
+}
+```
+* **Response Example, after a picture:**
+```json
+{
+  "reply": "I see a red square on a white background. It is a very minimalist composition, Nico.",
+  "emotion": "neutral",
+  "memories": 9,
+  "settings": { "Humor": "75%", "Honesty": "90%", "Discretion": "85%" }
+}
+```
+* **Memory rule:** facts are extracted from the turn only if at least one tool reported `ok: true`. If every tool failed, the conversation is kept in the short-term history but nothing is stored long-term.
+* **Errors:** `404 {"detail":"unknown or expired pending_id: start the turn again"}` (already used, older than 90 s, or the server restarted); `401` bad or missing token.
+
+---
+
+### 1.3 Tools the robot defines today
+
+The list lives in the firmware (`firmware/src/agent.cpp`) and is sent in every `/agent` request, so adding a tool never needs a server change. The server also offers `recall_memory`, which it runs itself.
+
+| Tool | Arguments | What the robot does | Typical `result` |
+|---|---|---|---|
+| `take_photo` | none | Captures a camera frame; the picture is sent back in `/agent/confirm` | `picture taken, it is attached below` |
+| `save_photo` | none | Captures a frame and stores it in `/tars/photos/` on the SD card | `saved to the SD card as 20261213_101500_vga.jpg` |
+| `set_volume` | `percent` (integer 0 to 100) | Sets the amplifier volume | `volume is now 30 percent` |
+| `set_voice_effect` | `enabled` (boolean) | Turns the deep metallic voice effect on or off | `voice effect is now off` |
+| `set_wake_word` | `enabled` (boolean) | Pauses or resumes listening for "Hey TARS" | `wake word listening is now off` |
+| `recall_memory` (server) | `query` (string) | Searches long-term memory on the Mac; never leaves the server | not sent to the robot |
+
+The robot executes only the tools in its own table and validates the arguments itself. There is no raw GPIO access.
+
+---
+
+### 1.4 `POST /ask`: voice (Bill Irwin's cloned voice, open)
 Two modes, chosen by the body.
 
-**a) Answer and speak: `{"prompt": ...}` (iPhone Shortcut)**
-* **Description:** Retrieves memory, streams tokens from Ollama, synthesizes each sentence as soon as it is complete and streams back audio, then updates memory in the background.
-* **Request fields:** `prompt` (required), `session` (optional). Not used: `say`, `format` (the reply is always WAV).
+**a) Speak this text: `{"say": ...}` (the desk robot)**
+* **Description:** No model, no history, no memory: it speaks `say`, sentence by sentence. The robot sends the `reply` from `/agent` or `/agent/confirm`.
+* **Request fields:**
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `say` | string | required | The text to speak. |
+| `format` | string | `"wav"` | `"pcm"`: raw samples, no header. `"wav"`: a 44-byte header, then the same samples. |
+
+```bash
+curl -X POST http://192.168.1.25:8000/ask \
+  -H "Content-Type: application/json" \
+  -d '{"say": "Volume set to thirty percent.", "format": "pcm"}' --output say.pcm
+ffplay -f s16le -ar 24000 -ac 1 -nodisp -autoexit say.pcm
+```
+* **Response with `"format": "pcm"`:** `Content-Type: audio/L16;rate=24000`, no header: signed 16-bit little-endian mono samples at **24 000 Hz** (48 000 bytes per second of speech). The first bytes arrive after the first sentence is synthesized (about 1.5 to 2.5 s on the GPU).
+* **Response with `"format": "wav"`:** `Content-Type: audio/wav`, the same samples with the WAV header in front.
+* **Error:** `422 {"detail":"say is empty"}`.
+
+**b) Answer and speak: `{"prompt": ...}` (iPhone Shortcut)**
+* **Description:** Retrieves memory, streams tokens from Ollama with the built-in TARS persona, synthesizes each sentence as soon as it is complete and streams back WAV, then updates memory in the background. Not tool-aware.
+* **Request fields:** `prompt` (required), `session` (default `"default"`). Always returns WAV.
 ```bash
 curl -X POST http://192.168.1.25:8000/ask \
   -H "Content-Type: application/json" \
   -d '{"prompt": "TARS, my name is Nicolas and set humor to 90 percent."}' \
   --output tars_reply.wav && afplay tars_reply.wav
 ```
-* **Response:** `Content-Type: audio/wav`, chunked. 44-byte header (declares a huge length so players start immediately), then 24 kHz 16-bit mono PCM, one sentence at a time.
-
-**b) Only speak this text: `{"say": ...}` (desk robot)**
-* **Description:** No model, no history, no memory: it just speaks `say`, sentence by sentence. The robot sends the `reply` from `/chat` here.
-* **Request fields:** `say` (required, non-empty), `format` (`"wav"` default or `"pcm"`).
-```bash
-curl -X POST http://192.168.1.25:8000/ask \
-  -H "Content-Type: application/json" \
-  -d '{"say": "Four. I would have used the whole sentence, but you are in a hurry.", "format": "pcm"}' \
-  --output say.pcm
-# play it on the Mac:
-ffplay -f s16le -ar 24000 -ac 1 -nodisp -autoexit say.pcm
-```
-* **Response with `"format": "pcm"`:** `Content-Type: audio/L16;rate=24000`, no header: raw signed 16-bit little-endian mono samples at 24 000 Hz (48 000 bytes per second of speech). The first bytes arrive after the first sentence is synthesized (about 2 to 3 seconds).
-* **Response with `"format": "wav"` (or omitted):** the same samples with the 44-byte WAV header in front.
-* **Error:** `{"detail": "say is empty"}` (422) when `say` has no text.
 
 ---
 
-### 1.4 `GET /memory` — list the remembered facts
-* **URL:** `http://192.168.1.25:8000/memory`
-* **Description:** The long-term facts in ChromaDB, oldest first. Position in the list (starting at 1) is the number that `/memory/forget` takes.
-* **Request Example:**
+### 1.5 `POST /chat`: plain text reply (iPhone, terminals, automations; open)
+* **URL:** `http://192.168.1.25:8000/chat`
+* **Description:** Memory retrieval, rolling history and background fact extraction, no voice, no tools. (The desk robot uses `/agent` instead.)
+* **Request fields:** `prompt` (required), `session` (default `"default"`).
 ```bash
-curl http://192.168.1.25:8000/memory
+curl -X POST http://192.168.1.25:8000/chat -H "Content-Type: application/json" \
+  -d '{"prompt": "Say hello in one sentence."}'
 ```
-* **Response fields:** `count` (integer), `facts` (array of strings).
-* **Response Example:**
+* **Response fields:** `reply` (string), `settings` (object).
 ```json
 {
-  "count": 3,
-  "facts": [
-    "User's name is Nicolas.",
-    "User's cat is named Luna.",
-    "User prefers humor at 90 percent."
-  ]
+  "reply": "Hello, Nicolas; I am operational and my humor is currently set to seventy-five percent.",
+  "settings": { "Humor": "75%", "Honesty": "90%", "Discretion": "85%" }
 }
 ```
 
 ---
 
-### 1.5 `POST /memory/forget` — delete facts
-* **URL:** `http://192.168.1.25:8000/memory/forget`
-* **Request field:** `n`: a 1-based number from `GET /memory`, or the string `"all"`.
-* **Request Examples:**
+### 1.6 `GET /memory`: list the remembered facts (token)
+* **Description:** The long-term facts in ChromaDB, oldest first. The position in the list (starting at 1) is the number `/memory/forget` takes.
 ```bash
-curl -X POST http://192.168.1.25:8000/memory/forget -H "Content-Type: application/json" -d '{"n": 2}'
-curl -X POST http://192.168.1.25:8000/memory/forget -H "Content-Type: application/json" -d '{"n": "all"}'
+curl http://192.168.1.25:8000/memory -H "Authorization: Bearer $TOKEN"
 ```
-* **Response fields:** `forgotten` (how many were deleted), `count` (how many remain).
-* **Response Examples:**
+* **Response fields:** `count` (integer), `facts` (array of strings).
 ```json
-{ "forgotten": 1, "count": 2 }
+{ "count": 3, "facts": [ "User's name is Nicolas.", "User's cat is named Luna.", "User's favorite color is green." ] }
 ```
-```json
-{ "forgotten": 3, "count": 0 }
-```
-* **Errors:** `{"detail": "no such number"}` (404) if `n` is out of range; `{"detail": "n must be a number or \"all\""}` (422) for any other string.
 
 ---
 
-### 1.6 `POST /history/clear` — start a fresh conversation
-* **URL:** `http://192.168.1.25:8000/history/clear`
-* **Description:** Forgets the short-term conversation (last 10 messages) of one session. Long-term memory is **not** touched.
-* **Request field:** `session` (default `"default"`).
-* **Request Example:**
+### 1.7 `POST /memory/forget`: delete facts (token)
+* **Request field:** `n`: a 1-based number from `GET /memory`, or the string `"all"`.
 ```bash
-curl -X POST http://192.168.1.25:8000/history/clear \
+curl -X POST http://192.168.1.25:8000/memory/forget -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"n": 2}'
+curl -X POST http://192.168.1.25:8000/memory/forget -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"n": "all"}'
+```
+* **Response fields:** `forgotten` (how many were deleted), `count` (how many remain): `{ "forgotten": 1, "count": 2 }`
+* **Errors:** `404 {"detail":"no such number"}`; `422 {"detail":"n must be a number or \"all\""}`.
+
+---
+
+### 1.8 `POST /history/clear`: start a fresh conversation (token)
+* **Description:** Forgets the short-term conversation (last 10 messages) of one session. Long-term memory is not touched.
+* **Request field:** `session` (default `"default"`).
+```bash
+curl -X POST http://192.168.1.25:8000/history/clear -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" -d '{"session": "tars"}'
 ```
-* **Response Example:**
-```json
-{ "cleared": "tars" }
-```
+* **Response:** `{ "cleared": "tars" }`
 
 ---
 
-### 1.7 `GET /health` — status and memory count
-* **URL:** `http://192.168.1.25:8000/health`
-* **Description:** Reachability check; the robot's `llm test` command and the web System tab use it.
-* **Request Example:**
+### 1.9 `GET /health`: status and memory count (open)
 ```bash
 curl http://192.168.1.25:8000/health
 ```
-* **Response fields:** `status` (always `"online"`), `memories_stored` (integer), `settings` (Humor/Honesty/Discretion).
-* **Response Example:**
+* **Response fields:** `status` (always `"online"`), `memories_stored` (integer), `settings`.
 ```json
-{
-  "status": "online",
-  "memories_stored": 4,
-  "settings": { "Humor": "90%", "Honesty": "90%", "Discretion": "85%" }
-}
+{ "status": "online", "memories_stored": 4, "settings": { "Humor": "90%", "Honesty": "90%", "Discretion": "85%" } }
 ```
 
 ---
 
-### 1.8 `GET /docs` — interactive Swagger web UI
-* **URL:** `http://192.168.1.25:8000/docs`
-* **Description:** FastAPI's browser dashboard. Lists all the endpoints above with their schemas and lets you try them without `curl`.
+### 1.10 `GET /docs`: interactive Swagger web UI
+* **URL:** `http://192.168.1.25:8000/docs`. FastAPI's dashboard listing every endpoint and schema. The open endpoints can be tried there directly; the token endpoints answer 401 unless you add the header yourself (use `curl`).
 
 ---
 
-### 1.9 How the robot uses these endpoints
+### 1.11 What the robot sends on each interaction
 
-1. Wake word or button: the robot records, then sends `POST /chat` with `audio` (16 kHz WAV), `emotions` and `session: "tars"`.
-2. If `look` is true it shows the filler, takes a photo and sends `POST /chat` again with `image` and `heard`.
+1. Wake word or button: the robot records, then sends `POST /agent` with `audio` (16 kHz WAV), `system`, `tools`, `emotions`, `snapshot` and `session: "tars"`.
+2. If `tool_calls` came back: it runs them, then sends `POST /agent/confirm` with the results (and the picture for `take_photo`).
 3. It shows `emotion` on the face and sends `reply` to `POST /ask {"say": ..., "format": "pcm"}`, playing the PCM as it arrives.
-4. Memory commands (`memory`, `forget`, Telegram `/memory`, web Memory list) call `GET /memory` and `POST /memory/forget`; `clear` calls `POST /history/clear`.
+4. `memory`, `forget` and `clear` call `GET /memory`, `POST /memory/forget` and `POST /history/clear`.
 
 ---
 

@@ -7,6 +7,7 @@ import uuid
 import struct
 import threading
 import base64
+import hmac
 import wave
 import numpy as np
 import torch
@@ -14,7 +15,7 @@ import ollama
 import chromadb
 import uvicorn
 from typing import Optional, Union
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from faster_whisper import WhisperModel
@@ -24,11 +25,12 @@ VOICE_SAMPLE = "tars_ref.wav"
 PROFILE_CACHE = "tars_voice_profile.pth"
 CHROMA_DIR = os.environ.get("TARS_CHROMA_DIR", "tars_chroma_db")
 SETTINGS_FILE = os.environ.get("TARS_SETTINGS", "tars_settings.json")
-MODEL_NAME = "tars"
-EMBED_MODEL = "nomic-embed-text"
+MODEL_NAME = os.environ.get("TARS_MODEL", "gemma4:12b")   # stock model: the robot sends its own persona and tools
+EMBED_MODEL = os.environ.get("TARS_EMBED_MODEL", "nomic-embed-text")
 MAX_RECENT_MESSAGES = 10
 API_PORT = int(os.environ.get("TARS_PORT", "8000"))
 SAMPLE_RATE = 24000
+AGENT_TOKEN = os.environ.get("TARS_TOKEN", "")   # when set, the robot endpoints need "Authorization: Bearer <token>"
 
 print("1/4 Loading XTTS-v2 TTS...")
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
@@ -140,12 +142,15 @@ TARS: {assistant_reply}
 
 Return ONLY a valid JSON object with two keys:
 1. "settings": updated dictionary of Humor, Honesty, Discretion percentages (keep existing values unless changed).
-2. "new_facts": list of concise standalone facts about the user, their projects, or preferences worth remembering long-term (empty list [] if none)."""
+2. "new_facts": list of concise standalone facts about the user, their projects, or preferences worth remembering long-term (empty list [] if none).
+Only durable facts about the person qualify (name, family, pets, work, hobbies, tastes, plans). Never store commands or device state: volume, voice effect, wake word, photos, "set X", "turn X on/off", or what the robot did or said."""
 
         try:
             res = ollama.chat(
-                model="gemma3:12b",
+                model=MODEL_NAME,
                 messages=[{"role": "user", "content": prompt}],
+                format="json",
+                think=False,
                 options={"temperature": 0.1},
             )
             raw = res["message"]["content"].strip()
@@ -153,6 +158,10 @@ Return ONLY a valid JSON object with two keys:
             parsed = json.loads(raw)
 
             new_settings = parsed.get("settings")
+            if isinstance(new_settings, dict):
+                new_settings = {k: (f"{int(v)}%" if isinstance(v, (int, float)) else str(v)) for k, v in new_settings.items()
+                                if k in ("Humor", "Honesty", "Discretion")}
+                new_settings = {**current_settings, **new_settings}
             if isinstance(new_settings, dict) and new_settings != current_settings:
                 save_settings(new_settings)
                 print(f"[Settings saved]: {new_settings}")
@@ -166,26 +175,24 @@ Return ONLY a valid JSON object with two keys:
 
     threading.Thread(target=worker, daemon=True).start()
 
-ROBOT_RULES = """You are living as a small desk robot with a screen face and a speaker; your words are spoken aloud.
-Output format: reply with JSON only, with the keys "text", "emotion" and "look".
-- "text" is what TARS says: at most two short sentences, no emojis, markdown, lists or symbols. Say numbers and percentages in words. English only.
-- "emotion" is the expression on TARS's screen face while he speaks. TARS is mostly neutral, so use the others sparingly and only when they clearly fit: smug for a dry joke or a self-satisfied fact, skeptical when doubting something, wink for playful sarcasm, happy or laughing for genuinely good news or a great joke, love for affection or thanks, curious for interesting questions, thinking for hard problems, confused when something makes no sense, sad or scared for bad news or danger, angry only for real irritation, surprised for unexpected things.
-- You have a camera. When answering needs it (what do you see, what is in front of you, what am I holding or wearing, what is on the desk, who is there, read this, or any request to take, snap, send or show a picture or photo), set "look" to true and keep "text" to a short filler like "Scanning."; you will then get the picture and answer from it. Otherwise "look" is false. Taking a picture is something you can always do: never say you lack a camera. Never claim to see anything you have no picture of. When you answer from a picture, describe only what is visible, in one or two short deadpan sentences.
-- Memory: the system stores facts about the user automatically. If asked to remember something, just confirm in one short sentence. Remembered facts are listed in a separate system note; use them naturally, never recite them."""
+# The iPhone endpoints (/chat without a robot, /ask) used to get this persona from the "tars" Ollama model.
+# The robot sends its own persona with every /agent request, so the model itself can be stock.
+LEGACY_PERSONA = """You are TARS, a former U.S. Marine Corps tactical robot from the film Interstellar.
+Speak in a concise, dry, deadpan military cadence. Keep replies under 3 sentences so they sound natural when spoken aloud. Never use emojis, markdown formatting, bullet points, or asterisks for actions.
+Reflect your current Humor and Honesty percentages in every reply. If the user asks you to change a parameter percentage (for example "set humor to 60%"), acknowledge the change immediately in character and adjust your tone from that point forward."""
 
-def build_payload(latest_user_text: str, recent_messages: list, robot: bool = False) -> list:
+def build_payload(latest_user_text: str, recent_messages: list) -> list:
     settings = load_settings()
     relevant_facts = retrieve_relevant_memories(latest_user_text, top_k=5)
 
     system_lines = [
+        LEGACY_PERSONA,
         f"Active parameter settings: Humor {settings.get('Humor', '75%')}, "
         f"Honesty {settings.get('Honesty', '90%')}, Discretion {settings.get('Discretion', '85%')}."
     ]
     if relevant_facts:
         system_lines.append("Relevant long-term memories recalled for this query:")
         system_lines.extend(f"- {fact}" for fact in relevant_facts)
-    if robot:
-        system_lines.append(ROBOT_RULES)
 
     return [{"role": "system", "content": "\n".join(system_lines)}] + recent_messages
 
@@ -232,15 +239,40 @@ app = FastAPI(title="TARS Voice & Memory Server")
 histories = {}  # session name -> recent messages; "default" is the iPhone shortcut, "tars" the desk robot
 history_lock = threading.Lock()
 
+def require_token(authorization: str = Header(default="")):
+    """Robot endpoints: when TARS_TOKEN is set the request must carry "Authorization: Bearer <token>"."""
+    if AGENT_TOKEN and not hmac.compare_digest(authorization.encode(), f"Bearer {AGENT_TOKEN}".encode()):
+        raise HTTPException(status_code=401, detail="missing or wrong token")
+
 class Query(BaseModel):
-    prompt: Optional[str] = None     # what the model is asked (text). Optional when "audio" or "say" is sent
-    audio: Optional[str] = None      # base64 WAV of the user speaking; transcribed with Whisper
-    image: Optional[str] = None      # base64 JPEG attached to this turn
-    heard: Optional[str] = None      # what to keep as the user's message in history and memory, when it differs from "prompt"
+    prompt: Optional[str] = None     # /chat and /ask: the user's text
     session: str = "default"
-    emotions: Optional[list[str]] = None  # sent by the robot: the faces it can show. Switches /chat to the structured robot reply
     say: Optional[str] = None        # /ask only: speak exactly this text (no model, no history, no memory)
     format: str = "wav"              # /ask: "wav" (44-byte header, then PCM) or "pcm" (raw 24 kHz 16-bit mono)
+
+class AgentQuery(BaseModel):
+    """WiFi request 1 from the robot. The robot defines the agent: persona, tools, faces and sensors all come from it."""
+    session: str = "tars"
+    system: str                      # persona and output rules, owned by the firmware
+    tools: list = []                 # hardware tools in Ollama/OpenAI function format, owned by the firmware
+    emotions: list[str] = ["neutral"]
+    prompt: Optional[str] = None     # typed text (Telegram, serial)
+    audio: Optional[str] = None      # base64 WAV of the user speaking; transcribed with Whisper
+    image: Optional[str] = None      # base64 JPEG the user sent
+    heard: Optional[str] = None      # what to keep as the user's message in history and memory, when it differs from "prompt"
+    snapshot: dict = {}              # sensor and device state when the turn started
+
+class ToolResult(BaseModel):
+    id: Optional[str] = None         # the id the server gave in tool_calls
+    name: str
+    ok: bool = True
+    result: str = ""                 # what the robot observed after running the tool
+
+class AgentConfirm(BaseModel):
+    """WiFi request 2: what the hardware tools did."""
+    pending_id: str
+    results: list[ToolResult]
+    image: Optional[str] = None      # base64 JPEG when a tool took a picture
 
 class Forget(BaseModel):
     n: Union[int, str]               # 1-based number from GET /memory, or "all"
@@ -304,61 +336,9 @@ def health():
         "settings": load_settings(),
     }
 
-def robot_chat(query: Query):
-    """Structured turn for the desk robot: optional audio and image in, {heard, reply, emotion, look} out."""
-    heard_user = query.prompt or ""
-    if query.audio:
-        heard_user = transcribe(query.audio)
-        if not heard_user:
-            print("[Robot]: nothing intelligible in the audio")
-            return {"heard": "", "reply": "", "emotion": "neutral", "look": False,
-                    "memories": memory_collection.count(), "settings": load_settings()}
-    if not heard_user.strip():
-        raise HTTPException(status_code=422, detail="nothing to answer: send prompt or audio")
-    stored_user = (query.heard or heard_user).strip()
-
-    emotions = query.emotions
-    schema = {
-        "type": "object",
-        "properties": {
-            "text": {"type": "string"},
-            "emotion": {"type": "string", "enum": emotions},
-            "look": {"type": "boolean"},
-        },
-        "required": ["text", "emotion", "look"],
-    }
-    with history_lock:
-        recent = list(history_of(query.session))
-    user_msg = {"role": "user", "content": heard_user}
-    if query.image:
-        user_msg["images"] = [base64.b64decode(query.image)]
-    payload = build_payload(stored_user, recent + [user_msg], robot=True)
-
-    res = ollama.chat(model=MODEL_NAME, messages=payload, format=schema, options={"num_predict": 200})
-    try:
-        out = json.loads(res["message"]["content"])
-    except Exception:
-        out = {"text": res["message"]["content"].strip(), "emotion": "neutral", "look": False}
-    reply_text = str(out.get("text", "")).strip()
-    emotion = out.get("emotion") if out.get("emotion") in emotions else "neutral"
-    look = bool(out.get("look")) and not query.image  # a picture is already attached: answer from it
-
-    print(f"[Robot {query.session}]: {stored_user}\n[TARS {emotion}{' LOOK' if look else ''}]: {reply_text}\n")
-    if not look and reply_text:  # a "Scanning." filler is not a real turn: the follow-up with the picture is
-        with history_lock:
-            hist = history_of(query.session)
-            hist.append({"role": "user", "content": stored_user})
-            hist.append({"role": "assistant", "content": reply_text})
-            del hist[:-MAX_RECENT_MESSAGES]
-        update_memory_background(stored_user, reply_text)
-    return {"heard": heard_user if query.audio else stored_user, "reply": reply_text, "emotion": emotion, "look": look,
-            "memories": memory_collection.count(), "settings": load_settings()}
-
 @app.post("/chat")
 def chat_text(query: Query):
-    """Text JSON endpoint with ChromaDB memory. With "emotions" (and optional audio/image) it is the desk robot's brain."""
-    if query.emotions:
-        return robot_chat(query)
+    """Plain text JSON endpoint with ChromaDB memory (iPhone, terminals). The desk robot uses /agent."""
     if not query.prompt:
         raise HTTPException(status_code=422, detail="prompt is required")
     with history_lock:
@@ -438,14 +418,214 @@ def ask_voice_stream(query: Query):
 
     return StreamingResponse(audio_generator(), media_type="audio/wav")
 
+# ---------------------------------------------------------------------------------------------------------------
+# Agent: the robot sends the persona, its tools and a sensor snapshot (request 1); hardware tool calls go back to it,
+# it runs them and reports what happened (request 2). The server only runs the model, the memory tool and the memory.
+# ---------------------------------------------------------------------------------------------------------------
+RECALL_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "recall_memory",
+        "description": "search long-term memory for facts about the user (preferences, people, projects, past events). "
+                       "Use it only when the answer depends on something the user told you before and the facts already listed do not cover it.",
+        "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "what to look for"}}, "required": ["query"]},
+    },
+}
+MAX_RECALL_ROUNDS = 2
+PENDING_TTL_S = 90
+pending: dict = {}          # pending_id -> the saved turn, waiting for the robot's tool results
+pending_lock = threading.Lock()
+
+# Tools are chosen through a JSON schema instead of Ollama's tool-calling API: with the API, Gemma 4 often burns its whole
+# token budget "thinking" and returns nothing (about one reply in three), while a schema-constrained answer is always valid
+# JSON, takes 2-4 s, and picked the right tool in every test. The robot still defines the tools, in the usual function format.
+def answer_schema(emotions: list, tools: list) -> dict:
+    props = {"text": {"type": "string"}, "emotion": {"type": "string", "enum": emotions}}
+    required = ["text", "emotion"]
+    if tools:
+        variants = [{"type": "object",
+                     "properties": {"name": {"const": t["function"]["name"]}, "arguments": t["function"].get("parameters", {"type": "object"})},
+                     "required": ["name", "arguments"]} for t in tools]
+        props = {"actions": {"type": "array", "items": {"anyOf": variants}}, **props}  # actions first: decide, then speak
+        required = ["actions"] + required
+    return {"type": "object", "properties": props, "required": required}
+
+def tool_catalog(tools: list) -> str:
+    lines = ['Tools. To use one, add it to "actions" (each item has "name" and "arguments"); leave "actions" empty when no tool is needed:']
+    for t in tools:
+        f = t["function"]
+        lines.append(f"- {f['name']}({', '.join(f.get('parameters', {}).get('properties', {}))}): {f.get('description', '')}")
+    return "\n".join(lines)
+
+def agent_system(q: AgentQuery, user_text: str, tools: list) -> str:
+    """The robot's own system text, plus what only the server knows: the settings sliders, recalled facts and the tool catalog."""
+    settings = load_settings()
+    lines = [
+        q.system.strip(),
+        tool_catalog(tools) if tools else "",
+        f"Active parameter settings: Humor {settings.get('Humor', '75%')}, "
+        f"Honesty {settings.get('Honesty', '90%')}, Discretion {settings.get('Discretion', '85%')}.",
+    ]
+    facts = retrieve_relevant_memories(user_text, top_k=5)
+    if facts:
+        lines.append("Relevant long-term memories recalled for this turn:")
+        lines.extend(f"- {fact}" for fact in facts)
+    if q.snapshot:
+        lines.append("Robot state right now (from its sensors): " + json.dumps(q.snapshot, ensure_ascii=False))
+    return "\n".join(l for l in lines if l)
+
+def parse_answer(content: str, emotions: list) -> dict:
+    content = re.sub(r"^```(?:json)?\s*|\s*```$", "", (content or "").strip()).strip()
+    try:
+        out = json.loads(content)
+        if not isinstance(out, dict):
+            raise ValueError
+    except Exception:
+        out = {"text": content, "emotion": "neutral", "actions": []}
+    out["text"] = str(out.get("text") or "").strip()
+    out["emotion"] = out.get("emotion") if out.get("emotion") in emotions else "neutral"
+    out["actions"] = [a for a in (out.get("actions") or []) if isinstance(a, dict) and a.get("name")]
+    return out
+
+def ask_model(messages: list, schema: dict, emotions: list) -> tuple:
+    for attempt in range(2):
+        res = ollama.chat(model=MODEL_NAME, messages=messages, format=schema, think=False,
+                          options={"num_predict": 400, "temperature": 0.7})
+        raw = res["message"].get("content") or ""
+        ans = parse_answer(raw, emotions)
+        if ans["text"] or ans["actions"]:
+            return raw, ans
+        print(f"[agent] empty model answer (done_reason={res.get('done_reason')}), retrying")
+    return raw, ans
+
+def agent_step(messages: list, robot_tools: list, emotions: list) -> tuple:
+    """Runs the model until it answers or asks for hardware. Memory lookups are served here, on the Mac.
+    Returns (text, emotion, hardware_calls). With no robot_tools the model can only answer."""
+    for rnd in range(MAX_RECALL_ROUNDS + 1):
+        tools = ([RECALL_TOOL] + robot_tools) if (robot_tools and rnd < MAX_RECALL_ROUNDS) else robot_tools
+        raw, ans = ask_model(messages, answer_schema(emotions, tools), emotions)
+        recalls = [a for a in ans["actions"] if a["name"] == "recall_memory"]
+        hardware = [a for a in ans["actions"] if a["name"] != "recall_memory"]
+        if not robot_tools:
+            hardware = []  # the confirm step only answers
+        if recalls and not hardware:
+            messages.append({"role": "assistant", "content": raw})
+            notes = []
+            for c in recalls:
+                query = str((c.get("arguments") or {}).get("query", ""))
+                found = retrieve_relevant_memories(query, top_k=5)
+                print(f"[recall_memory] {query!r} -> {len(found)} fact(s)")
+                notes.append(f"- search for {query!r}: " + ("; ".join(found) or "no matching memories"))
+            messages.append({"role": "user", "content": "Memory lookup results (not from the user):\n" + "\n".join(notes)})
+            continue
+        if hardware:
+            calls = [{"id": f"c{n + 1}", "name": a["name"], "arguments": a.get("arguments") or {}} for n, a in enumerate(hardware)]
+            messages.append({"role": "assistant", "content": raw})
+            return "", ans["emotion"], calls  # whatever it said before the result is not spoken
+        return ans["text"], ans["emotion"], []
+    return "", "neutral", []
+
+def finish_turn(session: str, user_text: str, reply: str, action_note: str = ""):
+    """The turn is complete: keep it in the short-term history and let the memory extractor read it."""
+    with history_lock:
+        hist = history_of(session)
+        hist.append({"role": "user", "content": user_text})
+        hist.append({"role": "assistant", "content": reply})
+        del hist[:-MAX_RECENT_MESSAGES]
+    update_memory_background(user_text, reply + (f" [confirmed on the robot: {action_note}]" if action_note else ""))
+
+def purge_pending():
+    now = time.time()
+    for k in [k for k, v in pending.items() if v["expires"] < now]:
+        pending.pop(k, None)
+
+@app.post("/agent")
+def agent(q: AgentQuery, _auth=Depends(require_token)):
+    """WiFi request 1. Returns {heard, reply, emotion, tool_calls, pending_id}. With tool_calls the robot runs them and calls /agent/confirm."""
+    t0 = time.time()
+    user_text = q.prompt or ""
+    if q.audio:
+        user_text = transcribe(q.audio)
+        if not user_text:
+            print("[Agent]: nothing intelligible in the audio")
+            return {"heard": "", "reply": "", "emotion": "neutral", "tool_calls": [], "pending_id": None, "memories": memory_collection.count()}
+    if not user_text.strip() and not q.image:
+        raise HTTPException(status_code=422, detail="nothing to answer: send prompt, audio or image")
+    stored_user = (q.heard or user_text).strip()
+
+    with history_lock:
+        recent = list(history_of(q.session))
+    user_msg = {"role": "user", "content": user_text or "(picture)"}
+    if q.image:
+        user_msg["images"] = [base64.b64decode(q.image)]
+    messages = [{"role": "system", "content": agent_system(q, stored_user, q.tools)}] + recent + [user_msg]
+
+    text, emotion, hardware = agent_step(messages, q.tools, q.emotions)
+    heard = user_text if q.audio else stored_user
+    print(f"[Agent {q.session} {time.time() - t0:.1f}s]: {stored_user}\n   -> {emotion} {text!r} tools={[c['name'] + str(c['arguments']) for c in hardware]}\n")
+
+    if not hardware:
+        if text:
+            finish_turn(q.session, stored_user, text)
+        return {"heard": heard, "reply": text, "emotion": emotion, "tool_calls": [], "pending_id": None,
+                "memories": memory_collection.count(), "settings": load_settings()}
+
+    pid = uuid.uuid4().hex[:12]
+    with pending_lock:
+        purge_pending()
+        pending[pid] = {"messages": messages, "calls": hardware, "session": q.session, "user": stored_user,
+                        "emotions": q.emotions, "expires": time.time() + PENDING_TTL_S}
+    return {"heard": heard, "reply": text, "emotion": emotion, "pending_id": pid,
+            "tool_calls": [{"id": c["id"], "name": c["name"], "arguments": c["arguments"]} for c in hardware],
+            "memories": memory_collection.count(), "settings": load_settings()}
+
+@app.post("/agent/confirm")
+def agent_confirm(body: AgentConfirm, _auth=Depends(require_token)):
+    """WiFi request 2. The tool results go to the model, which writes the final answer. Memory is updated only now."""
+    t0 = time.time()
+    with pending_lock:
+        purge_pending()
+        p = pending.pop(body.pending_id, None)
+    if p is None:
+        raise HTTPException(status_code=404, detail="unknown or expired pending_id: start the turn again")
+    messages = p["messages"]
+    by_id = {r.id: r for r in body.results if r.id}
+    notes, lines = [], []
+    for c in p["calls"]:
+        r = by_id.get(c["id"]) or next((x for x in body.results if x.name == c["name"]), None)
+        if r is None:
+            ok, detail = False, "the robot did not report a result"
+        else:
+            ok, detail = r.ok, r.result
+        lines.append(f"- {c['name']}: {'OK' if ok else 'FAILED'}: {detail}")
+        notes.append(f"{c['name']} {'ok' if ok else 'failed'}")
+    report = {"role": "user", "content": "Results from the robot's hardware (not from the user):\n" + "\n".join(lines) +
+              "\nNow answer the user in one or two short sentences. If something FAILED, say plainly that it did not work."}
+    if body.image:
+        report["content"] += "\nThe picture your camera just took is attached. Answer from it; describe only what is visible."
+        report["images"] = [base64.b64decode(body.image)]
+    messages.append(report)
+    text, emotion, _ = agent_step(messages, [], p["emotions"])
+    print(f"[Agent confirm {time.time() - t0:.1f}s]: {notes}\n   -> {emotion} {text!r}\n")
+    if text:
+        if any(n.endswith(" ok") for n in notes):
+            finish_turn(p["session"], p["user"], text, ", ".join(notes))
+        else:  # nothing really happened: keep the conversation, but do not store facts about it
+            with history_lock:
+                hist = history_of(p["session"])
+                hist.append({"role": "user", "content": p["user"]})
+                hist.append({"role": "assistant", "content": text})
+                del hist[:-MAX_RECENT_MESSAGES]
+    return {"reply": text, "emotion": emotion, "memories": memory_collection.count(), "settings": load_settings()}
+
 @app.get("/memory")
-def memory_list():
+def memory_list(_auth=Depends(require_token)):
     """The remembered facts, oldest first. The numbers are the ones /memory/forget uses."""
     facts = [doc for _, doc in list_memories()]
     return {"count": len(facts), "facts": facts}
 
 @app.post("/memory/forget")
-def memory_forget(body: Forget):
+def memory_forget(body: Forget, _auth=Depends(require_token)):
     rows = list_memories()
     if isinstance(body.n, str):
         if body.n != "all":
@@ -459,7 +639,7 @@ def memory_forget(body: Forget):
     return {"forgotten": 1, "count": len(rows) - 1}
 
 @app.post("/history/clear")
-def history_clear(body: Session):
+def history_clear(body: Session, _auth=Depends(require_token)):
     with history_lock:
         histories.pop(body.session, None)
     return {"cleared": body.session}
