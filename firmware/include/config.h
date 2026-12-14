@@ -28,7 +28,7 @@ constexpr const char* LLM_MODEL = "google/gemini-3.5-flash-lite";  // audio + im
 // ---- Local brain: the TARS server on the Mac (tars_server.py: Whisper, Ollama, ChromaDB memory, XTTS voice), plain HTTP on the LAN.
 // Switchable at runtime; OpenRouter stays the manual fallback ----
 constexpr bool LLM_USE_LOCAL = true;                                   // default backend (config.json "brain.backend" overrides)
-constexpr const char* LLM_LOCAL_URL = "http://192.168.1.31:8000";  // the TARS server; plain http only
+constexpr const char* LLM_LOCAL_URL = "http://192.168.1.29:8000";  // the TARS server; plain http only
 constexpr const char* LOCAL_SESSION = "tars";                      // conversation history the server keeps for this robot
 constexpr const char* TTS_MODEL = "google/gemini-3.8-flash-lite-tts";
 constexpr const char* TTS_VOICE = "Algenib"; // Charon, Alnilam and Algenib

@@ -30,7 +30,7 @@ EMBED_MODEL = os.environ.get("TARS_EMBED_MODEL", "nomic-embed-text")
 MAX_RECENT_MESSAGES = 10
 API_PORT = int(os.environ.get("TARS_PORT", "8000"))
 SAMPLE_RATE = 24000
-AGENT_TOKEN = os.environ.get("TARS_TOKEN", "")   # when set, the robot endpoints need "Authorization: Bearer <token>"
+AGENT_TOKEN = os.environ.get("TARS_TOKEN", "2412795cccc97dc5eaf0f10ea90aff5a89c0d31ddcf217d4")   # when set, the robot endpoints need "Authorization: Bearer <token>"
 
 print("1/4 Loading XTTS-v2 TTS...")
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")

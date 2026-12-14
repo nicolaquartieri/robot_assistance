@@ -269,7 +269,7 @@ void handleSettingsPost() {
   if (!in["history_turns"].isNull()) Brain::setHistoryTurns(in["history_turns"]);
   if (in["brain"].is<JsonObject>()) {
     if (!in["brain"]["local_url"].isNull() && !Brain::setLocalServer(String(in["brain"]["local_url"].as<const char*>()))) {
-      sendError(400, "the server address must look like http://192.168.1.31:8000");
+      sendError(400, "the server address must look like http://192.168.1.29:8000");
       return;
     }
     if (!in["brain"]["backend"].isNull()) {

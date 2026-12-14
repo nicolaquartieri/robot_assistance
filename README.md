@@ -1,5 +1,7 @@
 # TARS desk robot
 
+![image info](TARS.jpg)
+
 A small desk robot with the personality of TARS from *Interstellar*, running on a Seeed XIAO ESP32-S3 Sense. It has animated OLED eyes, answers to the wake word "Hey TARS", sees through its camera, talks through a speaker and can be controlled from Telegram or a web page it serves itself.
 
 The thinking can happen in two places, and you switch between them at any time:
@@ -68,6 +70,13 @@ The server listens on port 8000 and uses the stock `gemma4:12b` model, so there 
 Point the robot at it: edit `LLM_LOCAL_URL` in `firmware/include/config.h`, or use the console (`llm url http://<your-computer-ip>:8000`) or the System tab of the web panel, then run `llm test`. Switch backends any time with `llm local` and `llm cloud`.
 
 Details: [docs/local-brain.md](docs/local-brain.md). Every request and reply: [docs/tars_api_endpoints.md](docs/tars_api_endpoints.md).
+
+## High level architecture diagram
+![image info](architecture.JPG)
+
+
+## End to End request flow diagram
+![image info](end_to_end_request_flow.jpg)
 
 ## Documentation
 
