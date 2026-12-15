@@ -79,6 +79,12 @@ wake: on | cutoff 0.95 window 5 gain 8.0 | detections 3 | invokes 5321 (avg 3911
 ```
 If misses are common, try a lower cutoff or higher gain. If it triggers on noise, raise the cutoff.
 
+### Sensors and rules
+| Command | What it does | Example |
+|---|---|---|
+| `env` | Prints the last BME680 reading: temperature, humidity, pressure, gas resistance and its age. | `env` |
+| `rule ...` | Lists, adds, enables, disables, tests and deletes automation rules. Full syntax in [rules.md](rules.md). | `rule add temperature > 28 do alert It is hot` |
+
 ### SD card, settings, memory and log
 These need the SD card; without one they say so and do nothing. See [sd-card.md](sd-card.md).
 

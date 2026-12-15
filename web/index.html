@@ -17,6 +17,7 @@
   <button data-tab="camera">Camera</button>
   <button data-tab="voice">Voice &amp; wake</button>
   <button data-tab="mind">Persona &amp; memory</button>
+  <button data-tab="rules">Room &amp; rules</button>
   <button data-tab="system">System</button>
 </nav>
 <div id="toast" role="status"></div>
@@ -95,6 +96,15 @@
     <button id="forgetAll" class="danger">Forget everything</button>
     <button id="historyClear">Clear conversation</button>
   </div>
+</section>
+
+<section id="rules" class="tab">
+  <h2>Room</h2>
+  <table id="envTable"></table>
+  <p class="muted">From the BME680 sensor. Gas is a raw resistance: it only means something compared with earlier readings.</p>
+  <h2>Rules</h2>
+  <div id="ruleList" class="list"></div>
+  <p class="muted">Rules run on the robot by themselves, even when the Mac is off. Create them by asking TARS ("warn me if the room goes above 28 degrees") or with the <code>rule</code> console command. Stored in /tars/rules.json on the card. This list is read-only.</p>
 </section>
 
 <section id="system" class="tab">

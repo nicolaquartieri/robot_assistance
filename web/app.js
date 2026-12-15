@@ -196,6 +196,25 @@ $('logRefresh').onclick = loadLog;
 
 function setConn(ok) { online = ok; const c = $('conn'); c.textContent = ok ? 'connected' : 'offline'; c.className = 'pill ' + (ok ? 'ok' : 'bad'); }
 function fmtUp(s) { return Math.floor(s / 3600) + 'h ' + Math.floor(s / 60 % 60) + 'm'; }
+function renderRules(s) {
+  const t = $('envTable'); t.replaceChildren();
+  const e = s.env || {};
+  const rows = e.temperature_c === undefined ? [['Sensor', e.sensor ? 'waiting for the first reading' : 'not found']]
+    : [['Temperature', e.temperature_c + ' °C'], ['Humidity', e.humidity_percent + ' %'], ['Pressure', e.pressure_hpa + ' hPa'], ['Gas resistance', e.gas_resistance_kohm + ' kΩ']];
+  rows.forEach(([k, v]) => { const tr = t.insertRow(); tr.insertCell().textContent = k; tr.insertCell().textContent = v; });
+  const box = $('ruleList');
+  box.replaceChildren();
+  if (!s.rules || !s.rules.length) { box.textContent = 'No rules yet.'; return; }
+  s.rules.forEach((r) => {
+    const row = document.createElement('div'), t1 = document.createElement('div'), t2 = document.createElement('div');
+    t1.textContent = r.name + (r.enabled ? '' : ' (off)') + ': ' + r.when;
+    t2.className = 'muted';
+    t2.textContent = 'now ' + (r.now || 'no reading') + (r.triggered ? ' (condition met)' : '') + ' | fired ' + r.fired + ' time(s)'
+      + (r.last_fired_s_ago !== undefined ? ', last ' + fmtUp(r.last_fired_s_ago) + ' ago' : '') + ' | ' + r.actions.join(', ');
+    row.append(t1, t2);
+    box.append(row);
+  });
+}
 async function pollStatus() {
   try {
     const s = await api('status');
@@ -208,6 +227,7 @@ async function pollStatus() {
       ['Camera', s.camera.resolution.toUpperCase() + ', quality ' + s.camera.quality], ['Live video', s.stream.active ? 'someone is watching' : 'off']];
     const t = $('statusTable'); t.replaceChildren();
     rows.forEach(([k, v]) => { const tr = t.insertRow(); tr.insertCell().textContent = k; tr.insertCell().textContent = v; });
+    renderRules(s);
     if (liveOn && !s.stream.active && !$('view').complete) { /* connecting */ }
     await pollLast();
   } catch (e) { setConn(false); }

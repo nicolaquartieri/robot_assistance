@@ -22,6 +22,7 @@ If the card or the files are missing, the address shows a small page that says s
 | **Camera** | **Snapshot**, **Save to card**, **Start live video**. Resolution (VGA to UXGA), JPEG quality, flip and mirror. Gallery of saved photos with download and delete. |
 | **Voice & wake** | Voice effect sliders (pitch, filters, ring, drive), speech model and voice, wake word cutoff, window, gain and on/off, with the best score and detection count. **Hear the voice** plays a test line. |
 | **Persona & memory** | Edit the persona and save it, reset to the built-in one; see what TARS remembers and forget items; clear the conversation. |
+| **Room & rules** | The BME680 readings and every automation rule with its current value, state, last firing and actions. Read-only: create rules by talking to TARS or with the `rule` console command ([rules.md](rules.md)). |
 | **System** | **Brain** (Local TARS server or Cloud OpenRouter, server address, **Test the Mac**), chip temperature, heap, WiFi, SD, uptime and last reset reason; conversation turns, log options, UTC offset; **Save all settings to the card**; the log; **Stop web server**. |
 
 Changes apply immediately. They are lost at reboot until you press **Save all settings to the card** (same as the `save` console command).
@@ -56,7 +57,8 @@ curl -o shot.jpg http://192.168.1.26/api/snapshot
 
 | Endpoint | Method | Does |
 |---|---|---|
-| `/api/status` | GET | Uptime, WiFi, heap, state, models, SD, camera, wake score |
+| `/api/status` | GET | Uptime, WiFi, heap, state, models, SD, `env` (BME680 readings), `rules`, camera, wake score |
+| `/api/rules` | GET | The automation rules with current value, fire count, last firing and actions |
 | `/api/settings` | GET, POST | All tunable values; POST accepts any subset |
 | `/api/save` | POST | Write settings to `/tars/config.json` |
 | `/api/emotions`, `/api/emotion` | GET, POST `{name}` | List, set the face |

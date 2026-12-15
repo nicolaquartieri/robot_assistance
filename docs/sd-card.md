@@ -12,6 +12,7 @@ Remove power before taking the card out.
 |---|---|
 | `config.json` | Tuning: volume, voice effect, wake word, TTS voice, history length, UTC offset, log settings, camera (resolution, quality, flip, mirror) and whether the web panel starts at boot. Written with the defaults on first boot. **No secrets**: WiFi and API keys stay in `secrets.h`. |
 | `persona.txt` | The system prompt. Created from the built-in persona on first boot; edit it, then type `persona reload`. |
+| `rules.json` | The automation rules (see [rules.md](rules.md)). Written when a rule is created, changed or deleted. |
 | `history.json` | The last few turns of conversation, so a reboot doesn't wipe the context. |
 | `log.txt`, `log.1.txt` | Rolling log, rotated at 512 KB. |
 | `photos/` | Pictures saved from the web page (`YYYYMMDD_HHMMSS_<resolution>.jpg`). |

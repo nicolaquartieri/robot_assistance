@@ -594,6 +594,25 @@ bool setEnabled(const String& which, bool on, String& msg) {
   return true;
 }
 
+void listJson(JsonArray out) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  for (int i = 0; i < nRules; i++) {
+    const Rule& r = rules[i];
+    JsonObject o = out.add<JsonObject>();
+    o["name"] = r.name;
+    o["enabled"] = r.enabled;
+    o["when"] = describe(r);
+    float v;
+    if (readSrc(r.src, v)) o["now"] = valueText(v, r.src);
+    o["triggered"] = r.condTrue;
+    o["fired"] = r.fires;
+    if (r.lastFire) o["last_fired_s_ago"] = (millis() - r.lastFire) / 1000;
+    JsonArray a = o["actions"].to<JsonArray>();
+    for (int k = 0; k < r.nAct; k++) a.add(String(KINDS[r.act[k].kind]) + (r.act[k].arg[0] ? " " : "") + r.act[k].arg);
+  }
+  xSemaphoreGive(lock);
+}
+
 String summary() {
   String t;
   xSemaphoreTake(lock, portMAX_DELAY);

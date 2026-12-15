@@ -48,10 +48,10 @@ If no hardware is needed, step 1 returns the final reply and steps 2 and 3 are s
 | `audio` | string | | Base64 of a **WAV** file (16-bit mono PCM, 16 kHz recommended), transcribed with Whisper `base.en`. If both `audio` and `prompt` are sent, the audio wins. |
 | `image` | string | | Base64 JPEG the user sent (for example a Telegram photo). |
 | `heard` | string | no | What to keep as the user's message in history and memory when it differs from `prompt`. |
-| `snapshot` | object | no | Sensor and device state at the start of the turn. Free-form: the server shows it to the model as "Robot state". |
+| `snapshot` | object | no | Sensor and device state at the start of the turn. Free-form: the server shows it to the model as "Robot state". The robot includes the room readings (`temperature_c`, `humidity_percent`, `pressure_hpa`, `gas_resistance_kohm`, when the BME680 is present) and a `rules` list. |
 | `session` | string | no (default `"tars"`) | Conversation history to use. Long-term memory is shared by all sessions. |
 
-* **Request Example** (text, with the five tools the robot defines today, shortened persona):
+* **Request Example** (text, with two of the nine tools the robot defines today, shortened persona):
 ```bash
 curl -X POST http://192.168.1.25:8000/agent \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
@@ -61,7 +61,8 @@ curl -X POST http://192.168.1.25:8000/agent \
     "emotions": ["neutral","happy","sad","angry","curious","confused","thinking","sleepy","surprised","laughing","love","wink","smug","skeptical","scared"],
     "snapshot": {"trigger":"voice","uptime_s":900,"wifi_rssi_dbm":-55,"volume_percent":50,"voice_effect":true,
                  "wake_word_enabled":true,"mic_level_percent":3,"button_pressed":false,"sd_card":true,
-                 "camera_resolution":"vga","clock":"20261213_101500"},
+                 "camera_resolution":"vga","temperature_c":21.4,"humidity_percent":48.2,"pressure_hpa":1013.6,
+                 "gas_resistance_kohm":112.5,"rules":["warm: temperature > 28.0, cooldown 60 s"],"clock":"20261213_101500"},
     "tools": [
       {"type":"function","function":{"name":"take_photo","description":"Take a picture with the camera and look at it.","parameters":{"type":"object","properties":{},"required":[]}}},
       {"type":"function","function":{"name":"set_volume","description":"Set the speaker volume.","parameters":{"type":"object","properties":{"percent":{"type":"integer","minimum":0,"maximum":100}},"required":["percent"]}}}
@@ -206,6 +207,10 @@ The list lives in the firmware (`firmware/src/agent.cpp`) and is sent in every `
 | `set_volume` | `percent` (integer 0 to 100) | Sets the amplifier volume | `volume is now 30 percent` |
 | `set_voice_effect` | `enabled` (boolean) | Turns the deep metallic voice effect on or off | `voice effect is now off` |
 | `set_wake_word` | `enabled` (boolean) | Pauses or resumes listening for "Hey TARS" | `wake word listening is now off` |
+| `create_rule` | `source`, `op`, `value`, `actions[]` (each `{type, text}`); optional `name`, `for_seconds`, `cooldown_seconds`, `between_from`, `between_to` | Validates and saves an automation rule that the robot then runs by itself (see [rules.md](rules.md)) | `rule warm added: temperature > 28.0, cooldown 60 s` |
+| `list_rules` | none | Lists the rules | `warm: when temperature > 28.0, cooldown 60 s` (or `no rules`) |
+| `delete_rule` | `name` | Deletes a rule | `rule warm deleted` |
+| `set_rule_enabled` | `name`, `enabled` (boolean) | Turns a rule on or off | `rule warm disabled` |
 | `recall_memory` (server) | `query` (string) | Searches long-term memory on the Mac; never leaves the server | not sent to the robot |
 
 The robot executes only the tools in its own table and validates the arguments itself. There is no raw GPIO access.

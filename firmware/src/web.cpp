@@ -13,6 +13,7 @@
 #include "storage.h"
 #include "emotion.h"
 #include "env.h"
+#include "rules.h"
 #include "eyes_controller.h"
 #include "wakeword.h"
 
@@ -145,6 +146,7 @@ void handleStatus() {
       d["env"]["gas_resistance_kohm"] = roundf(e.gasKohm * 10) / 10;
     }
   }
+  Rules::listJson(d["rules"].to<JsonArray>());
   d["stream"]["active"] = streamViewer;
   d["stream"]["port"] = WEB_STREAM_PORT;
   d["wake"]["enabled"] = Wake::enabled();
@@ -154,6 +156,13 @@ void handleStatus() {
   d["camera"]["quality"] = Camera::quality();
   d["camera"]["vflip"] = Camera::vflip();
   d["camera"]["hmirror"] = Camera::hmirror();
+  sendJson(d);
+}
+
+void handleRules() {
+  if (!allowed(false)) return;
+  JsonDocument d;
+  Rules::listJson(d["rules"].to<JsonArray>());
   sendJson(d);
 }
 
@@ -656,6 +665,7 @@ void doStart() {
   static const char* HEADERS[] = {"X-TARS"};
   ctl->collectHeaders(HEADERS, 1);
   ctl->on("/api/status", HTTP_GET, handleStatus);
+  ctl->on("/api/rules", HTTP_GET, handleRules);
   ctl->on("/api/web/stop", HTTP_POST, handleWebStop);
   ctl->on("/api/stream/start", HTTP_POST, handleStreamStart);
   ctl->on("/api/stream/stop", HTTP_POST, handleStreamStop);

@@ -14,6 +14,7 @@ int count();
 bool createFromJson(JsonVariantConst args, String& msg);
 bool removeRule(const String& nameOrNumber, String& msg);
 bool setEnabled(const String& nameOrNumber, bool on, String& msg);
+void listJson(JsonArray out);          // full state of every rule, for the web panel
 String summary();                      // every rule in one line, or "no rules"
 void snapshot(JsonArray out);          // one short line per rule, for the agent's sensor snapshot
 }
