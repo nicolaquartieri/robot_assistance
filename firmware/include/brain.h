@@ -21,6 +21,8 @@ bool askTextRemote(const String& text, ReplyFn onReply);  // false = busy/offlin
 bool askPhotoRemote(const uint8_t* jpeg, size_t len, const String& caption, ReplyFn onReply);
 void askAudio(const int16_t* pcm, size_t samples);  // 16 kHz mono; buffer must stay valid while busy()
 void say(const String& text);                    // speak text directly (TTS only)
+// Same, for alerts: false = could not start (busy, offline); `onFail` runs on the brain task if the speech then fails (ok=false, text = what to say).
+bool sayNotify(const String& text, ReplyFn onFail);
 void setTts(const String& model, uint32_t rate, const String& voice = ""); // switch TTS model at runtime
 void getTts(String& model, uint32_t& rate, String& voice);
 // Which brain answers: the TARS server on the Mac (Whisper, Ollama, ChromaDB memory, cloned voice) or OpenRouter.

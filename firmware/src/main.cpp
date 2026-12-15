@@ -1,10 +1,12 @@
 #include <Arduino.h>
 #include "config.h"
 #include "eyes_controller.h"
+#include "env.h"
 #include "audio_out.h"
 #include "mic_in.h"
 #include "brain.h"
 #include "camera.h"
+#include "rules.h"
 #include "telegram.h"
 #include "wakeword.h"
 #include "settings.h"
@@ -35,7 +37,11 @@ static void handleCommand(String line) {
   if (line.isEmpty()) return;
   wake();
   Serial.printf("rx: '%s'\n", line.c_str());
-  if (line == "emo list") {
+  if (line == "env") {
+    Env::Reading e;
+    if (Env::get(e)) Serial.printf("env: %.1f C, %.1f %%RH, %.1f hPa, gas %.1f kOhm (%u s ago)\n", e.temperatureC, e.humidityPct, e.pressureHpa, e.gasKohm, (unsigned)((millis() - e.atMs) / 1000));
+    else Serial.println(Env::ready() ? "env: first measurement not done yet" : "env: no BME680 found");
+  } else if (line == "emo list") {
     printEmotions();
   } else if (line.startsWith("emo ")) {
     Emotion e;
@@ -60,6 +66,8 @@ static void handleCommand(String line) {
     } else {
       Serial.println("unknown chord, try: chord list");
     }
+  } else if (line == "rule" || line.startsWith("rule ")) {
+    Rules::command(line.length() > 4 ? line.substring(5) : String());
   } else if (line == "tone") {
     Audio::toneRequest();
   } else if (line == "listen") {
@@ -170,7 +178,7 @@ static void handleCommand(String line) {
     Audio::setVolume(line.substring(4).toFloat());
     Serial.printf("volume -> %.2f\n", Audio::volume());
   } else {
-    Serial.println("commands: emo <name> | emo list | chord <name> | chord list | vol <0-1> | tone | mic on | mic off | listen | playback | ask <text> | look [question] | snap | res [vga|svga|xga|sxga|uxga] | say <text> | ttsmodel <slug> [rate] [voice] | llm [local|cloud|test|url <u>] | fx [...] | wake [...] | web [on|off] | save | sd | log [on|off|tail [bytes]] | memory | forget <n|all> | history clear | persona reload|reset | status");
+    Serial.println("commands: emo <name> | emo list | chord <name> | chord list | vol <0-1> | tone | mic on | mic off | listen | playback | ask <text> | look [question] | snap | res [vga|svga|xga|sxga|uxga] | say <text> | ttsmodel <slug> [rate] [voice] | llm [local|cloud|test|url <u>] | fx [...] | wake [...] | web [on|off] | save | sd | log [on|off|tail [bytes]] | rule [list|add|on|off|del|test|clear|sources] | memory | forget <n|all> | history clear | persona reload|reset | status");
   }
 }
 
@@ -224,6 +232,7 @@ void setup() {
   Audio::play(Chord::Hello);  // boot chime: lets you test the speaker without typing commands
   Brain::begin();
   Telegram::begin();
+  Rules::begin();  // after the SD card and Telegram: rules load from the card and alerts go out through the bot
   Web::begin(digitalRead(PIN_BUTTON) != buttonIdle);  // holding the button at power-on skips the web server
   printEmotions();
   Store::event("boot: reset reason %s, internal heap %u KB free (largest block %u KB), PSRAM %u KB free", Store::resetReason(),

@@ -3,6 +3,7 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_SH110X.h>
 #include "eyes_render.h"
+#include "env.h"
 #include "config.h"
 
 namespace {
@@ -28,6 +29,7 @@ void recoverBus() {
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
   Wire.setClock(I2C_CLOCK_HZ);
   display.begin(OLED_ADDR, true);
+  Env::begin();
 }
 
 bool oledResponds() {
@@ -42,6 +44,7 @@ void renderTask(void*) {
       lastCheck = millis();
       if (!oledResponds()) recoverBus();
     }
+    Env::tick();
     if (changed) {
       changed = false;
       face.set(pending);
@@ -65,6 +68,7 @@ void begin() {
     return;
   }
   Serial.println("OLED ready");
+  Env::begin();
   display.clearDisplay();
   display.display();
   face.begin(OLED_WIDTH, OLED_HEIGHT);

@@ -7,6 +7,12 @@ constexpr uint8_t OLED_ADDR = 0x3C;
 constexpr int OLED_WIDTH = 128;
 constexpr int OLED_HEIGHT = 64;
 constexpr uint32_t I2C_CLOCK_HZ = 400000;
+// ---- BME680 environment sensor (temperature, humidity, pressure, gas) on the same I2C bus as the OLED ----
+// Breakout wired for I2C: CS to VCC. SDO to GND gives 0x76, SDO to VCC gives 0x77 (this board answers at 0x77).
+constexpr bool BME680_ENABLED = true;  // false = never touch the sensor (use while it is unplugged or to rule it out)
+constexpr uint8_t BME680_ADDR = 0x77;
+constexpr uint32_t ENV_READ_INTERVAL_MS = 5000;  // one measurement every 5 s; the gas heater makes each one ~200 ms
+constexpr float ENV_TEMP_OFFSET_C = 0.0f;        // subtract here if the sensor reads warm (heater / ESP32 self-heating)
 constexpr int EYES_FPS = 30;  // lower load on the I2C bus (a full SH1106 refresh is ~25 ms at 400 kHz)
 
 // ---- MAX98357A amp (Phase 2) ----
@@ -83,3 +89,14 @@ constexpr uint32_t WEB_STREAM_MAX_S = 600;       // a stream stops by itself aft
 constexpr uint32_t WEB_STREAM_FRAME_MS = 125;    // at most 8 frames per second
 constexpr uint32_t WEB_STREAM_BUSY_FRAME_MS = 500;  // 2 per second while TARS is talking to the cloud, so the upload is not starved
 constexpr uint32_t WEB_STREAM_IDLE_S = 30;       // started but nobody connected: shut the stream server down
+
+/*
+Pin	                            Used by
+GPIO1 (D0)	                    Button
+GPIO2, 3, 4 (D1, D2, D3)	    Amp DIN, LRC, BCLK
+GPIO5, 6 (D4, D5)	            OLED SDA, SCL
+GPIO7, 8, 9 (D8, D9, D10)	    SD SCK, MISO, MOSI
+GPIO21	                        SD CS, which is also the onboard user LED
+GPIO41, 42	                    PDM mic data, clock
+GPIO10–18, 38, 39, 40, 47, 48	Camera (fixed by the Sense board)
+*/

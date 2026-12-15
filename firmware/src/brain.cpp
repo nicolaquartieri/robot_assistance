@@ -643,7 +643,18 @@ void process() {
   if (job.kind == Job::Say) {
     e = speak(job.text, job.t0);
     if (transient(e)) { vTaskDelay(pdMS_TO_TICKS(600)); e = speak(job.text, job.t0); }
-    if (e != Err::Ok) { fail(e); stateNow = Brain::State::Idle; return; }
+    if (e != Err::Ok) {
+      if (job.onReply) {  // an alert: no sad chime, the caller sends the text some other way
+        Serial.printf("brain: spoken alert failed (%s)\n", errText(e));
+        Store::event("alert speech failed: %s", errText(e));
+        job.onReply(job.text, Emotion::Neutral, false, nullptr, 0);
+        Eyes::set(Emotion::Neutral);
+      } else {
+        fail(e);
+      }
+      stateNow = Brain::State::Idle;
+      return;
+    }
   } else {
     const bool remote = job.onReply != nullptr;
     Eyes::set(Emotion::Thinking);
@@ -825,6 +836,7 @@ bool askPhotoRemote(const uint8_t* jpeg, size_t len, const String& caption, Repl
 }
 void askAudio(const int16_t* pcm, size_t samples) { submit(Job::Audio, "", pcm, samples); }
 void say(const String& text) { submit(Job::Say, text, nullptr, 0); }
+bool sayNotify(const String& text, ReplyFn onFail) { return submit(Job::Say, text, nullptr, 0, onFail); }
 
 void setTts(const String& model, uint32_t rate, const String& voice) {
   ttsModel = model;

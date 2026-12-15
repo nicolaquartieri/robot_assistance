@@ -374,10 +374,20 @@ void begin() {
   client.setCACertBundle(rootca_crt_bundle_start, rootca_crt_bundle_end - rootca_crt_bundle_start);
   xTaskCreatePinnedToCore(pollTask, "telegram", 12288, nullptr, 1, nullptr, 0);
 }
+
+bool notify(const String& text) {
+  if (!ALLOWED || !outLock) return false;
+  bool queued = false;
+  xSemaphoreTake(outLock, portMAX_DELAY);
+  if (outCount < OUTBOX_MAX) { outbox[outCount++] = text; queued = true; }
+  xSemaphoreGive(outLock);
+  return queued;
+}
 }  // namespace Telegram
 
 #else
 namespace Telegram {
 void begin() {}
+bool notify(const String&) { return false; }
 }  // namespace Telegram
 #endif

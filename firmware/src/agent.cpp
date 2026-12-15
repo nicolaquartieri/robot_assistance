@@ -3,6 +3,7 @@
 #include "audio_out.h"
 #include "camera.h"
 #include "config.h"
+#include "env.h"
 #include "eyes_controller.h"
 #include "mic_in.h"
 #include "persona.h"
@@ -56,6 +57,13 @@ void snapshot(JsonObject out, const char* trigger) {
   out["button_pressed"] = digitalRead(PIN_BUTTON) == LOW;
   out["sd_card"] = Store::ready();
   out["camera_resolution"] = Camera::resolution();
+  Env::Reading env;
+  if (Env::get(env)) {
+    out["temperature_c"] = roundf(env.temperatureC * 10) / 10;
+    out["humidity_percent"] = roundf(env.humidityPct * 10) / 10;
+    out["pressure_hpa"] = roundf(env.pressureHpa * 10) / 10;
+    out["gas_resistance_kohm"] = roundf(env.gasKohm * 10) / 10;
+  }
   char t[24];
   Store::timestampName(t, sizeof(t));
   out["clock"] = t;  // "YYYYMMDD_HHMMSS", or "up<seconds>" until NTP has the time

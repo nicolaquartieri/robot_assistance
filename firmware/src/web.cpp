@@ -12,6 +12,7 @@
 #include "settings.h"
 #include "storage.h"
 #include "emotion.h"
+#include "env.h"
 #include "eyes_controller.h"
 #include "wakeword.h"
 
@@ -134,6 +135,16 @@ void handleStatus() {
   d["history_turns"] = Brain::historyTurns();
   d["memory_facts"] = Brain::memoryCount();  // -1 = not known yet
   d["sd"] = Store::statusLine();
+  {
+    Env::Reading e;
+    d["env"]["sensor"] = Env::ready();
+    if (Env::get(e)) {
+      d["env"]["temperature_c"] = roundf(e.temperatureC * 10) / 10;
+      d["env"]["humidity_percent"] = roundf(e.humidityPct * 10) / 10;
+      d["env"]["pressure_hpa"] = roundf(e.pressureHpa * 10) / 10;
+      d["env"]["gas_resistance_kohm"] = roundf(e.gasKohm * 10) / 10;
+    }
+  }
   d["stream"]["active"] = streamViewer;
   d["stream"]["port"] = WEB_STREAM_PORT;
   d["wake"]["enabled"] = Wake::enabled();
