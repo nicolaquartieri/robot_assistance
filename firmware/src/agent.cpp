@@ -7,6 +7,7 @@
 #include "eyes_controller.h"
 #include "mic_in.h"
 #include "persona.h"
+#include "rules.h"
 #include "settings.h"
 #include "storage.h"
 #include "wakeword.h"
@@ -19,6 +20,10 @@ constexpr const char* TOOLS = R"([
 {"type":"function","function":{"name":"save_photo","description":"Take a picture and store it on the SD card.","parameters":{"type":"object","properties":{},"required":[]}}},
 {"type":"function","function":{"name":"set_volume","description":"Set the speaker volume.","parameters":{"type":"object","properties":{"percent":{"type":"integer","minimum":0,"maximum":100,"description":"0 is silent, 100 is the maximum"}},"required":["percent"]}}},
 {"type":"function","function":{"name":"set_voice_effect","description":"Turn the deep metallic TARS voice effect on or off.","parameters":{"type":"object","properties":{"enabled":{"type":"boolean"}},"required":["enabled"]}}},
+{"type":"function","function":{"name":"create_rule","description":"Create an automation rule that the robot runs by itself from now on, even when the Mac is off. Use it when the user asks to be warned, alerted or notified when something happens, or to do something automatically when a sensor crosses a value. Always give one 'alert' action for warnings (speaks and sends a Telegram message).","parameters":{"type":"object","properties":{"name":{"type":"string","description":"short name with letters, digits, - or _, for example warm_room"},"source":{"type":"string","enum":["temperature","humidity","pressure","gas","mic","rssi","heap","button"],"description":"what to watch: temperature in C, humidity in percent, pressure in hPa, gas resistance in kOhm, mic level in percent, wifi rssi in dBm, free heap in KB, or button"},"op":{"type":"string","enum":[">","<",">=","<=","==","!="]},"value":{"type":"number","description":"the threshold in the unit of the source"},"for_seconds":{"type":"integer","minimum":0,"description":"the condition must hold this many seconds before the rule fires, 0 = at once"},"cooldown_seconds":{"type":"integer","minimum":0,"description":"minimum seconds between two alerts, default 60"},"between_from":{"type":"string","description":"optional start of a daily time window, HH:MM"},"between_to":{"type":"string","description":"optional end of the daily time window, HH:MM"},"actions":{"type":"array","maxItems":3,"items":{"type":"object","properties":{"type":{"type":"string","enum":["alert","say","telegram","chime","emo","volume","photo","log"],"description":"alert = speak and send Telegram, say = speak only (Telegram if it cannot), telegram = message only, chime/emo take a name, volume takes 0-100, photo saves a picture to the SD card"},"text":{"type":"string","description":"the message to say or send, or the chime, emotion or volume value"}},"required":["type"]}}},"required":["source","op","value","actions"]}}},
+{"type":"function","function":{"name":"list_rules","description":"List the automation rules that are set up.","parameters":{"type":"object","properties":{},"required":[]}}},
+{"type":"function","function":{"name":"delete_rule","description":"Delete an automation rule.","parameters":{"type":"object","properties":{"name":{"type":"string","description":"the rule's name"}},"required":["name"]}}},
+{"type":"function","function":{"name":"set_rule_enabled","description":"Turn an automation rule on or off without deleting it.","parameters":{"type":"object","properties":{"name":{"type":"string"},"enabled":{"type":"boolean"}},"required":["name","enabled"]}}},
 {"type":"function","function":{"name":"set_wake_word","description":"Turn listening for the wake word 'Hey TARS' on or off. The push-to-talk button always works.","parameters":{"type":"object","properties":{"enabled":{"type":"boolean"}},"required":["enabled"]}}}
 ])";
 
@@ -64,6 +69,7 @@ void snapshot(JsonObject out, const char* trigger) {
     out["pressure_hpa"] = roundf(env.pressureHpa * 10) / 10;
     out["gas_resistance_kohm"] = roundf(env.gasKohm * 10) / 10;
   }
+  if (Rules::count()) Rules::snapshot(out["rules"].to<JsonArray>());
   char t[24];
   Store::timestampName(t, sizeof(t));
   out["clock"] = t;  // "YYYYMMDD_HHMMSS", or "up<seconds>" until NTP has the time
@@ -112,6 +118,16 @@ Outcome run(const String& name, JsonVariantConst args, bool silent) {
     Wake::setEnabled(args["enabled"].as<bool>());
     o.ok = true;
     o.result = String("wake word listening is now ") + (Wake::enabled() ? "on" : "off");
+  } else if (name == "create_rule") {
+    o.ok = Rules::createFromJson(args, o.result);
+  } else if (name == "list_rules") {
+    o.ok = true;
+    o.result = Rules::summary();
+  } else if (name == "delete_rule") {
+    o.ok = Rules::removeRule(args["name"] | "", o.result);
+  } else if (name == "set_rule_enabled") {
+    if (!args["enabled"].is<bool>()) { o.result = "enabled must be true or false"; return o; }
+    o.ok = Rules::setEnabled(args["name"] | "", args["enabled"].as<bool>(), o.result);
   } else {
     o.result = String("unknown tool ") + name;
   }

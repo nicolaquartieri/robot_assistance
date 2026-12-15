@@ -421,6 +421,33 @@ void listRules() {
   xSemaphoreGive(lock);
 }
 
+// Adds a finished rule: unique name (or the first free "ruleN"), the 16-rule limit, then saves it. `msg` says what happened.
+bool commit(Rule& r, String& msg) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  if (nRules >= MAX_RULES) { xSemaphoreGive(lock); msg = String("rule: the limit is ") + MAX_RULES + " rules, delete one first"; return false; }
+  if (!r.name[0]) {
+    for (int k = 1; !r.name[0]; k++) {
+      const String cand = String("rule") + k;
+      bool used = false;
+      for (int j = 0; j < nRules; j++) if (cand.equalsIgnoreCase(rules[j].name)) used = true;
+      if (!used) strlcpy(r.name, cand.c_str(), NAME_LEN);
+    }
+  } else {
+    for (int j = 0; j < nRules; j++) {
+      if (String(r.name).equalsIgnoreCase(rules[j].name)) { xSemaphoreGive(lock); msg = "rule: that name is already used"; return false; }
+    }
+  }
+  rules[nRules++] = r;
+  save();
+  xSemaphoreGive(lock);
+  Store::event("rule added: %s: %s", r.name, describe(r).c_str());
+  msg = String("rule ") + r.name + " added: " + describe(r);
+  if (!Store::ready()) msg += ". Note: no SD card, this rule is lost at reboot";
+  if (r.src == Gas && millis() < GAS_WARMUP_MS) msg += ". Note: the gas reading is still settling (20-30 minutes after boot), the threshold may be off";
+  if (r.hasWindow && nowMinutes() < 0) msg += ". Note: the clock is not set yet (no NTP), this rule will not fire until it is";
+  return true;
+}
+
 void addRule(const String& spec) {
   int doAt = spec.indexOf(" do ");
   if (doAt < 0) { Serial.println("rule: missing ' do <action>'"); return; }
@@ -484,33 +511,105 @@ void addRule(const String& spec) {
   }
   if (r.nAct == 0) { Serial.println("rule: no action after 'do'"); return; }
 
-  xSemaphoreTake(lock, portMAX_DELAY);
-  if (nRules >= MAX_RULES) { xSemaphoreGive(lock); Serial.printf("rule: the limit is %d rules, delete one first\n", MAX_RULES); return; }
-  if (!r.name[0]) {  // first free "ruleN"
-    for (int k = 1; !r.name[0]; k++) {
-      const String cand = String("rule") + k;
-      bool used = false;
-      for (int j = 0; j < nRules; j++) if (cand.equalsIgnoreCase(rules[j].name)) used = true;
-      if (!used) strlcpy(r.name, cand.c_str(), NAME_LEN);
-    }
-  } else {
-    for (int j = 0; j < nRules; j++) {
-      if (String(r.name).equalsIgnoreCase(rules[j].name)) { xSemaphoreGive(lock); Serial.println("rule: that name is already used"); return; }
-    }
-  }
-  rules[nRules++] = r;
-  save();
-  xSemaphoreGive(lock);
-  Serial.printf("rule %s added: %s\n", r.name, describe(r).c_str());
-  Store::event("rule added: %s: %s", r.name, describe(r).c_str());
-  if (!Store::ready()) Serial.println("rule: no SD card, this rule is lost at reboot");
-  if (r.src == Gas && millis() < GAS_WARMUP_MS) Serial.println("rule: note, the gas reading is still settling (20-30 minutes after boot), thresholds set now may be off");
-  if (r.hasWindow && nowMinutes() < 0) Serial.println("rule: the clock is not set yet (no NTP), this rule will not fire until it is");
+  String msg;
+  const bool ok = commit(r, msg);
+  Serial.println(msg);
+  (void)ok;
 }
 }  // namespace
 
 namespace Rules {
 int count() { return nRules; }
+
+bool createFromJson(JsonVariantConst a, String& msg) {
+  Rule r = {};
+  r.enabled = true;
+  r.armed = true;
+  r.coolS = 60;
+  const String name = a["name"] | "";
+  if (!name.isEmpty()) {
+    if (!validName(name)) { msg = "name must be 1-23 characters of letters, digits, _ or -"; return false; }
+    strlcpy(r.name, name.c_str(), NAME_LEN);
+  }
+  if (!parseSrc(a["source"] | "", r.src)) { msg = "unknown source, use: temperature humidity pressure gas mic rssi heap button"; return false; }
+  if (!parseOp(a["op"] | "", r.op)) { msg = "unknown operator, use > < >= <= == !="; return false; }
+  JsonVariantConst v = a["value"];
+  if (v.is<const char*>()) {
+    String w = v.as<String>();
+    w.toLowerCase();
+    if (w == "pressed") r.value = 1; else if (w == "released") r.value = 0;
+    else if (!parseNumber(w, r.value)) { msg = "value must be a number"; return false; }
+  } else if (v.is<bool>()) {
+    r.value = v.as<bool>() ? 1 : 0;
+  } else if (v.is<float>()) {
+    r.value = v.as<float>();
+    if (!isfinite(r.value)) { msg = "value must be a number"; return false; }
+  } else { msg = "value is missing"; return false; }
+  r.hyst = max(fabsf(r.value) * 0.02f, 0.1f);
+  const long forS = a["for_seconds"] | 0L, coolS = a["cooldown_seconds"] | 60L;
+  if (forS < 0 || forS > 86400 || coolS < 0 || coolS > 86400) { msg = "for_seconds and cooldown_seconds must be 0 to 86400"; return false; }
+  r.forS = forS;
+  r.coolS = coolS;
+  const String from = a["between_from"] | "", to = a["between_to"] | "";
+  if (!from.isEmpty() || !to.isEmpty()) {
+    if (!parseClock(from, r.winFrom) || !parseClock(to, r.winTo)) { msg = "between_from and between_to must both be HH:MM"; return false; }
+    r.hasWindow = true;
+  }
+  for (JsonVariantConst act : a["actions"].as<JsonArrayConst>()) {
+    if (r.nAct >= MAX_ACTIONS) { msg = String("at most ") + MAX_ACTIONS + " actions per rule"; return false; }
+    String err;
+    if (!makeAction(act["type"] | "", act["text"] | "", r.act[r.nAct], err)) { msg = err; return false; }
+    r.nAct++;
+  }
+  if (r.nAct == 0) { msg = "a rule needs at least one action"; return false; }
+  return commit(r, msg);
+}
+
+bool removeRule(const String& which, String& msg) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  const int i = findRule(which);
+  if (i < 0) { xSemaphoreGive(lock); msg = "no such rule"; return false; }
+  const String name = rules[i].name;
+  for (int k = i; k < nRules - 1; k++) rules[k] = rules[k + 1];
+  nRules--;
+  save();
+  xSemaphoreGive(lock);
+  Store::event("rule %s: deleted", name.c_str());
+  msg = "rule " + name + " deleted";
+  return true;
+}
+
+bool setEnabled(const String& which, bool on, String& msg) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  const int i = findRule(which);
+  if (i < 0) { xSemaphoreGive(lock); msg = "no such rule"; return false; }
+  rules[i].enabled = on;
+  rules[i].condTrue = false;
+  rules[i].armed = true;
+  const String name = rules[i].name;
+  save();
+  xSemaphoreGive(lock);
+  Store::event("rule %s: %s", name.c_str(), on ? "on" : "off");
+  msg = "rule " + name + (on ? " enabled" : " disabled");
+  return true;
+}
+
+String summary() {
+  String t;
+  xSemaphoreTake(lock, portMAX_DELAY);
+  for (int i = 0; i < nRules; i++) {
+    const Rule& r = rules[i];
+    t += String(i ? "; " : "") + r.name + (r.enabled ? "" : " (off)") + ": when " + describe(r);
+  }
+  xSemaphoreGive(lock);
+  return t.isEmpty() ? String("no rules") : t;
+}
+
+void snapshot(JsonArray out) {
+  xSemaphoreTake(lock, portMAX_DELAY);
+  for (int i = 0; i < nRules; i++) out.add(String(rules[i].name) + (rules[i].enabled ? "" : " (off)") + ": " + describe(rules[i]));
+  xSemaphoreGive(lock);
+}
 
 void begin() {
   lock = xSemaphoreCreateMutex();
