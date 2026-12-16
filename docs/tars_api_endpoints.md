@@ -7,13 +7,13 @@ Complete reference with `curl` examples, every request field and every reply fie
 
 ## Authentication
 
-Set `TARS_TOKEN` when you start the server. Then every **robot endpoint** needs the header `Authorization: Bearer <token>`, and a missing or wrong token gets `401 {"detail": "missing or wrong token"}`:
+Set `TARS_TOKEN` in the server's `.env` file (or its environment) before you start it. Then every **robot endpoint** needs the header `Authorization: Bearer <token>`, and a missing or wrong token gets `401 {"detail": "missing or wrong token"}`:
 
 | Needs the token | Open (no token) |
 |---|---|
 | `POST /agent`, `POST /agent/confirm`, `GET /memory`, `POST /memory/forget`, `POST /history/clear` | `POST /chat`, `POST /ask`, `GET /health`, `GET /docs` |
 
-Without `TARS_TOKEN` the server accepts everyone. The token travels in plain text over HTTP, so this protects against other devices on your network, not against someone sniffing your WiFi. Keep both ports LAN-only. On the robot the same value is `TARS_SERVER_TOKEN` in `secrets.h`.
+Without `TARS_TOKEN` the server accepts everyone (and prints a warning at start). The token travels in plain text over HTTP, so this protects against other devices on your network, not against someone sniffing your WiFi. Keep both ports LAN-only. On the robot the same value is `TARS_SERVER_TOKEN` in `secrets.h`.
 
 In the examples below, `$TOKEN` is that token (`export TOKEN=...`).
 
@@ -211,6 +211,7 @@ The list lives in the firmware (`firmware/src/agent.cpp`) and is sent in every `
 | `list_rules` | none | Lists the rules | `warm: when temperature > 28.0, cooldown 60 s` (or `no rules`) |
 | `delete_rule` | `name` | Deletes a rule | `rule warm deleted` |
 | `set_rule_enabled` | `name`, `enabled` (boolean) | Turns a rule on or off | `rule warm disabled` |
+| `get_events` (server) | `from_date`, optional `to_date`, `query` | Reads the Google Calendar, read only; only offered when `token.json` exists on the Mac (see [calendar.md](calendar.md)). The `/agent` and `/agent/confirm` replies then carry `"private": true` and the robot keeps the answer out of its history | not sent to the robot |
 | `recall_memory` (server) | `query` (string) | Searches long-term memory on the Mac; never leaves the server | not sent to the robot |
 
 The robot executes only the tools in its own table and validates the arguments itself. There is no raw GPIO access.

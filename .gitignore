@@ -23,3 +23,10 @@ server/tars_voice_profile.pth
 server/tars_chroma_db/
 server/tars_settings.json
 server/*.bak*
+
+# Google Calendar: the OAuth client you download from Google Cloud Console and the token it produces. Never commit them.
+server/credentials.json
+server/token.json
+server/client_secret*.json
+credentials.json
+token.json

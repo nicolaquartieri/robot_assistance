@@ -73,6 +73,7 @@ volatile Brain::State stateNow = Brain::State::Idle;
 struct Reply {
   String heard, text;
   bool look = false;  // cloud: the answer needs a picture from the camera
+  bool priv = false;  // local: the answer used the calendar, so it is kept out of the history a cloud request would send
   Emotion emotion = Emotion::Neutral;
   const uint8_t* jpg = nullptr;  // local agent: the frame a take_photo tool grabbed; the camera stays locked until the caller releases it
   size_t jpgLen = 0;
@@ -357,6 +358,7 @@ Err agentPost(const char* path, const uint8_t* body, size_t len, JsonDocument& r
 void readAnswer(JsonVariantConst r, Reply& out) {
   out.text = r["reply"].as<String>();
   if (!Eyes::parse(r["emotion"].as<String>(), out.emotion)) out.emotion = Emotion::Neutral;
+  out.priv = r["private"] | false;
   memCount = r["memories"] | memCount;
 }
 
@@ -699,7 +701,9 @@ void process() {
                  (job.kind == Job::Photo ? job.text : r.heard).c_str(), Eyes::name(r.emotion), r.text.c_str(), (unsigned long)(millis() - job.t0),
                  WiFi.RSSI());
     setExchange(job.kind == Job::Audio || job.kind == Job::Text ? r.heard : job.text, r.text, r.emotion, true);
-    pushHistory(job.kind == Job::Audio ? r.heard : job.kind == Job::Photo ? String("[photo] ") + job.text : job.text, r.text);
+    // An answer built from the calendar never enters the history: that history goes to OpenRouter if you switch to the cloud brain.
+    pushHistory(r.priv ? String("[calendar question]") : job.kind == Job::Audio ? r.heard : job.kind == Job::Photo ? String("[photo] ") + job.text : job.text,
+                r.priv ? String("[answered from the calendar, not kept]") : r.text);
     Eyes::set(r.emotion);
     if (remote) {  // the reply goes to the chat; the face still reacts, the speaker stays silent
       job.onReply(r.text, r.emotion, true, shot ? jpg : nullptr, shot ? len : 0);

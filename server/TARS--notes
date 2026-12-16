@@ -1,0 +1,8 @@
+git init --object-format=sha256
+git config user.email nicolas.quartieri@gmail.com 
+
+rule add name=warm temperature > 20.4 for 5 cool 600 do chime surprised | alert Temperature is above 20.4 C
+
+I'm using Ollama with Gemma 4 and a XIAO ESP32 S3 Sense that connects to the Gemma model to make request as the Agent is defined in the ESP32. 
+
+A description cut to 200 characters, with HTML and links removed.

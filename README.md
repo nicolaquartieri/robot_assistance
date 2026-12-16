@@ -15,6 +15,7 @@ The thinking can happen in two places, and you switch between them at any time:
 - OLED eyes with 17 emotions that follow the conversation, plus short synthesized chimes.
 - Agent: the model can act on the hardware (take or save a photo, change the volume, voice effect or wake word) and only remembers actions that were confirmed.
 - Rules: a second loop that runs on the robot itself. "Warn me if the room goes above 28 degrees" becomes a rule that watches the sensors and speaks or messages you by itself, even when the Mac is off.
+- Google Calendar (read only): ask what is next or whether you are free. Only the local model on your Mac can read it.
 - Room sensor: a BME680 reports temperature, humidity, pressure and a raw gas reading, and TARS can answer questions about the room.
 - Camera: ask "what do you see?" and the model asks for a picture and answers from it. Pictures can also be sent to Telegram.
 - Spoken answers with a deep "TARS" voice effect.
@@ -63,8 +64,9 @@ cd server
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 # put a clean 10-30 s voice sample next to the script as tars_ref.wav
-openssl rand -hex 24                 # make a token and note it: it also goes in secrets.h
-TARS_TOKEN=<that token> python tars_server.py
+cp .env.example .env && chmod 600 .env
+openssl rand -hex 24                 # make a token: put it in .env as TARS_TOKEN=... and in secrets.h as TARS_SERVER_TOKEN
+python tars_server.py
 ```
 
 The server listens on port 8000 and uses the stock `gemma4:12b` model, so there is nothing to build: the robot sends its own persona, tools and sensor readings with each request (set `TARS_MODEL` to use another Ollama model). Add `#define TARS_SERVER_TOKEN "<the same token>"` to `firmware/include/secrets.h`. On Apple silicon the voice runs on the GPU; set `TARS_TTS_DEVICE=cpu` to force the CPU.
@@ -85,6 +87,7 @@ Details: [docs/local-brain.md](docs/local-brain.md). Every request and reply: [d
 | | |
 |---|---|
 | [docs/commands.md](docs/commands.md) | Serial, Telegram and button commands with examples |
+| [docs/calendar.md](docs/calendar.md) | Read-only Google Calendar through the local server |
 | [docs/rules.md](docs/rules.md) | The rule loop: automations that run on the robot |
 | [docs/wiring.md](docs/wiring.md) | Pin map and wiring notes |
 | [docs/wake-word.md](docs/wake-word.md) | How the wake word works and how to tune it |

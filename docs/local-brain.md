@@ -46,15 +46,18 @@ The face (emotion) and the on-device voice effect (`fx`) work the same in both m
    ```bash
    openssl rand -hex 24
    ```
-   In `firmware/include/secrets.h` add `#define TARS_SERVER_TOKEN "<token>"`, then start the server with the same value:
-   ```bash
-   cd ~/workspace/tars_voice && TARS_TOKEN=<token> .venv/bin/python tars_server.py
+   In `firmware/include/secrets.h` add `#define TARS_SERVER_TOKEN "<token>"`. On the Mac put the same value in `.env` next to `tars_server.py` (copy `.env.example`; the file is git-ignored, keep it `chmod 600`):
    ```
-   Restart it whenever `tars_server.py` changes. The Mac must stay awake. Without `TARS_TOKEN` the server accepts anyone on the network.
+   TARS_TOKEN=<token>
+   ```
+   ```bash
+   cd ~/workspace/tars_voice && .venv/bin/python tars_server.py
+   ```
+   Restart it whenever `tars_server.py` or `.env` changes. The Mac must stay awake. Without a token the server prints a warning and accepts anyone on the network. A variable set in the shell wins over `.env`.
 3. The address is `LLM_LOCAL_URL` in `firmware/include/config.h` (`http://192.168.1.25:8000`). Give the Mac a fixed address on the router.
 4. Check the link with `llm test` (console), `/llm test` (Telegram) or **Test the Mac** on the web System tab. It reports how many facts the server remembers.
 
-Environment variables the server reads: `TARS_TOKEN`, `TARS_MODEL` (default `gemma4:12b`), `TARS_EMBED_MODEL` (default `nomic-embed-text`), `TARS_TTS_DEVICE` (`mps` or `cpu`), `TARS_PORT`, `TARS_CHROMA_DIR`, `TARS_SETTINGS`.
+Settings the server reads from the environment or from `.env`: `TARS_TOKEN`, `TARS_TIMEZONE`, `TARS_CALENDAR_IDS`, `TARS_MODEL` (default `gemma4:12b`), `TARS_EMBED_MODEL` (default `nomic-embed-text`), `TARS_TTS_DEVICE` (`mps` or `cpu`), `TARS_PORT`, `TARS_CHROMA_DIR`, `TARS_SETTINGS`.
 
 ## Switching
 - Web page, System tab, **Brain**: Local or Cloud, server address, **Apply**, **Test the Mac**.
