@@ -5,4 +5,8 @@ rule add name=warm temperature > 20.4 for 5 cool 600 do chime surprised | alert 
 
 I'm using Ollama with Gemma 4 and a XIAO ESP32 S3 Sense that connects to the Gemma model to make request as the Agent is defined in the ESP32. 
 
-A description cut to 200 characters, with HTML and links removed.
+Pending or check:
+Privacy: the extra data stays on the Mac and in the local model, same as before. Descriptions are another place an invite can hide instructions, so the rule still holds: after a calendar lookup, the model gets no tools for that turn.?
+Create events on the Calendar
+Move tars_voice file to tars_assistance in order to have everything in one place 
+

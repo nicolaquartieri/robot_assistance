@@ -13,6 +13,7 @@ The model sees, per event: time, title, location, a shortened description, the o
 Check what it sees:  python calendar_google.py today   |   python calendar_google.py week
 """
 import os
+import html
 import re
 import sys
 import threading
@@ -30,7 +31,7 @@ TOKEN = os.path.join(BASE, "token.json")
 CALENDAR_IDS = [c.strip() for c in os.environ.get("TARS_CALENDAR_IDS", "primary").split(",") if c.strip()]  # "primary,family@group.calendar.google.com"
 MAX_EVENTS = 25
 MAX_ATTENDEES = 8
-DESCRIPTION_CHARS = 200
+DESCRIPTION_CHARS = 800
 MAX_DAYS = 31
 CACHE_S = 60
 
@@ -112,10 +113,23 @@ def _clean(text: Optional[str], limit: int = 80) -> str:
     return t[:limit] + ("..." if len(t) > limit else "")
 
 
+def _domain(url: str) -> str:
+    host = re.sub(r"^https?://", "", url).split("/")[0].split("?")[0].lower()
+    return host[4:] if host.startswith("www.") else host
+
+
 def _plain(text: Optional[str], limit: int) -> str:
-    """Description text: no HTML, no links (they waste the model's context), one short line."""
-    t = re.sub(r"<[^>]+>", " ", text or "")
-    t = re.sub(r"https?://\S+", "<link>", t)
+    """Description text for the model to summarize: the HTML is turned into plain text (line breaks and list items become
+    separators, entities decoded) and every link becomes "[link: host]", which still says what kind of link it is (a Zoom
+    or Meet call, a document, a ticket) without spending the model's context on a long URL."""
+    t = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", text or "")
+    t = re.sub(r'(?is)<a\s[^>]*?href=["\']([^"\']+)["\'][^>]*>(.*?)</a>',
+               lambda m: f"{re.sub(r'<[^>]+>', '', m.group(2)).strip()} [link: {_domain(m.group(1))}]", t)
+    t = re.sub(r"(?i)<\s*(br|/p|/div|/li|/tr|/h\d)\s*/?>", " | ", t)
+    t = re.sub(r"<[^>]+>", " ", t)
+    t = html.unescape(t)
+    t = re.sub(r"https?://\S+", lambda m: f"[link: {_domain(m.group(0))}]", t)
+    t = re.sub(r"(\s*\|\s*)+", " | ", re.sub(r"\s+", " ", t)).strip(" |")
     return _clean(t, limit)
 
 
@@ -221,6 +235,24 @@ def events_text(from_date: str, to_date: str = "", query: str = "") -> str:
         text = "\n".join(out)
     _cache[key] = (time.time(), text)
     return text
+
+
+def upcoming(hours: int = 24, limit: int = 5) -> list:
+    """Timed events that start from now on, soonest first, as {"start": epoch, "end": epoch, "title": str}.
+    For the robot's reminders (GET /calendar/next): all-day events are left out, they have no moment to remind about."""
+    hours = max(1, min(int(hours), 72))
+    limit = max(1, min(int(limit), 10))
+    key = ("upcoming", hours, limit)
+    hit = _cache.get(key)
+    if hit and time.time() - hit[0] < CACHE_S:
+        return hit[1]
+    tz = timezone()
+    n = now()
+    rows = [_when(e, tz) + (e,) for e in _fetch(n, n + timedelta(hours=hours), "")]
+    out = [{"start": int(a.timestamp()), "end": int(b.timestamp()), "title": _clean(e.get("summary"), 60) or "(no title)"}
+           for _, all_day, a, b, e in sorted(rows, key=lambda r: r[0]) if not all_day and a >= n][:limit]
+    _cache[key] = (time.time(), out)
+    return out
 
 
 def clock_line() -> str:

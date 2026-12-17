@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <math.h>
 #include <time.h>
+#include "agenda.h"
 #include "agent.h"
 #include "audio_out.h"
 #include "brain.h"
@@ -22,10 +23,10 @@ constexpr int ARG_LEN = 96;
 constexpr uint32_t EVAL_MS = 500;
 constexpr uint32_t GAS_WARMUP_MS = 30UL * 60UL * 1000UL;
 
-enum Src : uint8_t { Temperature, Humidity, Pressure, Gas, MicLevel, Rssi, Heap, Button, SrcCount };
+enum Src : uint8_t { Temperature, Humidity, Pressure, Gas, MicLevel, Rssi, Heap, Button, Event, SrcCount };
 struct SrcDef { const char* name; const char* unit; };
 const SrcDef SRC[SrcCount] = {{"temperature", "C"}, {"humidity", "%"}, {"pressure", "hPa"}, {"gas", "kOhm"},
-                              {"mic", "%"},         {"rssi", "dBm"},   {"heap", "KB"},     {"button", ""}};
+                              {"mic", "%"},         {"rssi", "dBm"},   {"heap", "KB"},     {"button", ""},   {"event", "min"}};
 
 enum Op : uint8_t { Gt, Lt, Ge, Le, Eq, Ne, OpCount };
 const char* const OPS[OpCount] = {">", "<", ">=", "<=", "==", "!="};
@@ -54,6 +55,7 @@ struct Rule {
   // runtime state (not saved)
   bool condTrue, armed;
   uint32_t trueSince, lastFire, fires;
+  uint32_t evKey;       // event source: start time of the meeting being tracked, so each meeting fires on its own
 };
 
 Rule rules[MAX_RULES];
@@ -72,6 +74,7 @@ bool readSrc(Src s, float& v) {
     case Rssi:        if (WiFi.status() != WL_CONNECTED) return false; v = WiFi.RSSI(); return true;
     case Heap:        v = ESP.getFreeHeap() / 1024.0f; return true;
     case Button:      v = digitalRead(PIN_BUTTON) == LOW ? 1.0f : 0.0f; return true;
+    case Event:       { uint32_t k; return Agenda::next(v, k); }  // minutes until the next calendar event
     default: return false;
   }
 }
@@ -296,24 +299,32 @@ void onSpeechFailed(const String& text, Emotion, bool, const uint8_t*, size_t) {
   if (!Telegram::notify(text)) Store::event("rules: speech failed and Telegram is unavailable: %s", text.c_str());
 }
 
+// "{event}" in a message becomes the title of the next calendar event (only meaningful for the event source).
+String expand(const char* text) {
+  String t = text;
+  if (t.indexOf("{event}") >= 0) t.replace("{event}", Agenda::nextTitle());
+  return t;
+}
+
 void runAction(const Rule& r, const Action& a) {
   Chord c;
   Emotion e;
+  const String msg = expand(a.arg);
   switch (a.kind) {
     case Chime: if (Audio::parse(a.arg, c)) Audio::play(c); break;
     case Emo:   if (Eyes::parse(a.arg, e)) Eyes::set(e); break;
     case Volume: Audio::setVolume(constrain(String(a.arg).toFloat(), 0.0f, 100.0f) / 100.0f); break;
     case Photo: Agent::run("save_photo", JsonVariantConst(), true); break;
-    case LogLine: Store::event("rule %s: %s", r.name, a.arg); break;
+    case LogLine: Store::event("rule %s: %s", r.name, msg.c_str()); break;
     case Telegram_:
-      if (!Telegram::notify(String("[") + r.name + "] " + a.arg)) Store::event("rules: %s could not send to Telegram", r.name);
+      if (!Telegram::notify(String("[") + r.name + "] " + msg)) Store::event("rules: %s could not send to Telegram", r.name);
       break;
     case Alert:  // both channels: the phone always gets it, the speaker too when TARS is free
-      if (!Telegram::notify(String("[") + r.name + "] " + a.arg)) Store::event("rules: %s could not send to Telegram", r.name);
-      Brain::sayNotify(a.arg, onSpeechFailed);
+      if (!Telegram::notify(String("[") + r.name + "] " + msg)) Store::event("rules: %s could not send to Telegram", r.name);
+      Brain::sayNotify(msg, onSpeechFailed);
       break;
     case Say:    // speech first; Telegram takes over when TARS cannot speak (busy, WiFi down, Mac unreachable)
-      if (!Brain::sayNotify(a.arg, onSpeechFailed)) onSpeechFailed(String("[") + r.name + "] " + a.arg, Emotion::Neutral, false, nullptr, 0);
+      if (!Brain::sayNotify(msg, onSpeechFailed)) onSpeechFailed(String("[") + r.name + "] " + msg, Emotion::Neutral, false, nullptr, 0);
       break;
     default: break;
   }
@@ -334,6 +345,12 @@ void evaluate() {
   for (int i = 0; i < nRules; i++) {
     Rule& r = rules[i];
     if (!r.enabled) { r.condTrue = false; r.armed = true; continue; }
+    if (r.src == Event) {  // a different meeting is next: start over, so back-to-back meetings each get their reminder
+      float m;
+      uint32_t k = 0;
+      Agenda::next(m, k);
+      if (k != r.evKey) { r.evKey = k; r.condTrue = false; r.armed = true; r.lastFire = 0; }
+    }
     float v = 0;
     const bool have = readSrc(r.src, v);
     bool cond = have && (compare(r.op, v, r.value) || (r.condTrue && holds(r, v)));
@@ -531,7 +548,7 @@ bool createFromJson(JsonVariantConst a, String& msg) {
     if (!validName(name)) { msg = "name must be 1-23 characters of letters, digits, _ or -"; return false; }
     strlcpy(r.name, name.c_str(), NAME_LEN);
   }
-  if (!parseSrc(a["source"] | "", r.src)) { msg = "unknown source, use: temperature humidity pressure gas mic rssi heap button"; return false; }
+  if (!parseSrc(a["source"] | "", r.src)) { msg = "unknown source, use: temperature humidity pressure gas mic rssi heap button event"; return false; }
   if (!parseOp(a["op"] | "", r.op)) { msg = "unknown operator, use > < >= <= == !="; return false; }
   JsonVariantConst v = a["value"];
   if (v.is<const char*>()) {

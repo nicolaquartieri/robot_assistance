@@ -492,7 +492,9 @@ def agent_system(q: AgentQuery, user_text: str, tools: list) -> str:
     ]
     if gcal.available():
         lines.append(gcal.clock_line() + " You can read the user's Google Calendar with get_events, read only: you cannot add, change or delete events, "
-                     "so say so if asked. Say times the way people speak them (\"half past three in the afternoon\"), never as 24-hour digits.")
+                     "so say so if asked. An event may carry notes (its description, possibly converted from HTML, with links shown as [link: host]): "
+                     "when the user asks about an event, summarize the notes as a whole in one or two spoken sentences, in your own words, saying what the meeting is about and what is expected of the user, "
+                     "and mention a video call or document only by kind (\"there is a Zoom link\"), never read links or addresses aloud. Say times the way people speak them (\"half past three in the afternoon\"), never as 24-hour digits.")
     facts = retrieve_relevant_memories(user_text, top_k=5)
     if facts:
         lines.append("Relevant long-term memories recalled for this turn:")
@@ -681,6 +683,17 @@ def agent_confirm(body: AgentConfirm, _auth=Depends(require_token)):
                 hist.append({"role": "assistant", "content": text})
                 del hist[:-MAX_RECENT_MESSAGES]
     return {"reply": text, "emotion": emotion, "private": is_private(messages), "memories": memory_collection.count(), "settings": load_settings()}
+
+@app.get("/calendar/next")
+def calendar_next(hours: int = 24, limit: int = 5, _auth=Depends(require_token)):
+    """For the robot's reminder rules: the next few timed events as epoch seconds plus a short title. The robot keeps
+    them in RAM only; they never go into a model prompt, so this works the same with either brain."""
+    if not gcal.available():
+        return {"configured": False, "now": int(time.time()), "events": []}
+    try:
+        return {"configured": True, "now": int(time.time()), "events": gcal.upcoming(hours, limit)}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"calendar error: {exc}")
 
 @app.get("/memory")
 def memory_list(_auth=Depends(require_token)):

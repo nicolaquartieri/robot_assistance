@@ -16,7 +16,7 @@ when <source> <op> <value> [between HH:MM HH:MM] [for N seconds]  then  <up to 3
 
 | Part | Meaning |
 |---|---|
-| source | `temperature` (C), `humidity` (%), `pressure` (hPa), `gas` (kOhm, raw), `mic` (level %), `rssi` (WiFi dBm), `heap` (free KB), `button` (`pressed` / `released`) |
+| source | `temperature` (C), `humidity` (%), `pressure` (hPa), `gas` (kOhm, raw), `mic` (level %), `rssi` (WiFi dBm), `heap` (free KB), `button` (`pressed` / `released`), `event` (minutes until the next calendar event, see below) |
 | op | `>` `<` `>=` `<=` `==` `!=` |
 | `for N` | The condition must hold N seconds before the rule fires. Filters short spikes. |
 | `between` | Optional daily window; it may wrap past midnight (`22:00 06:00`). Needs the clock (NTP). Without it the rule never fires. |
@@ -67,3 +67,19 @@ The web panel's **Room & rules** tab shows the sensor readings and each rule's s
 - **Gas** is a raw resistance, not an air-quality score. It settles 20 to 30 minutes after boot, so a gas threshold created earlier may be off. TARS warns about this when you add one.
 - A spoken alert waits for no one: if TARS is in the middle of a conversation, the text goes to Telegram instead.
 - Telegram keeps up to 4 pending messages; use `cool` to avoid bursts.
+
+## Calendar reminders (`event` source)
+
+`event` is the number of minutes until the next timed calendar event that has not started yet. It needs the calendar set up on the Mac ([calendar.md](calendar.md)) and the robot's clock set (NTP).
+
+```
+rule add name=meeting event <= 10 cool 0 do chime surprised | alert Meeting in 10 minutes: {event}
+```
+
+- `{event}` in a message becomes the title of that event. It works in `say`, `alert`, `telegram` and `log` messages.
+- Each meeting fires once. When the next event changes (the first one started, or the calendar changed), the rule re-arms, so back-to-back meetings each get their reminder.
+- The robot asks the server (`GET /calendar/next`) once a day, at the first chance after 06:00 local time, and also at boot when it has nothing cached. The next 36 hours (up to 10 timed events) go to `/tars/agenda.json` on the SD card, titles included, and are loaded again at every boot. Every successful fetch replaces that file, so if the robot ever asks again (for example after the Mac was off in the morning, it retries every 10 minutes) the card is refreshed.
+- Events added after the morning fetch are not seen until the next one. `agenda refresh` on the serial console fetches again right away.
+- All-day events never trigger reminders. The titles are kept on the robot's SD card and in RAM, never in the agent's snapshot or the web panel, so they do not go to OpenRouter. The reminder text does go to your Telegram chat and to the Mac for speech, like any alert.
+- Serial: `agenda` shows what the robot has cached, `agenda refresh` fetches again.
+- You can also ask by voice: "remind me 10 minutes before every meeting".

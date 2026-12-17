@@ -504,3 +504,7 @@ curl http://192.168.1.25:11434/api/tags
   ]
 }
 ```
+
+## GET /calendar/next
+
+Bearer token like the other robot endpoints. Query: `hours` (default 24, max 72) and `limit` (default 5, max 10). Returns `{"configured": bool, "now": <epoch>, "events": [{"start": <epoch>, "end": <epoch>, "title": "..."}]}` with up to 5 timed events starting from now (all-day events are left out). The robot calls it once a day (first chance after 06:00, or at boot with nothing cached) for the `event` rule source and keeps the answer in RAM and in `/tars/agenda.json` on its SD card. `502` if Google fails.

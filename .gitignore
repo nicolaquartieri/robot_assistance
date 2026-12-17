@@ -30,3 +30,5 @@ server/token.json
 server/client_secret*.json
 credentials.json
 token.json
+
+server/TARS--notes

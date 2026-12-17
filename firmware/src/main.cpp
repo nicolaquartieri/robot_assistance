@@ -2,6 +2,7 @@
 #include "config.h"
 #include "eyes_controller.h"
 #include "env.h"
+#include "agenda.h"
 #include "audio_out.h"
 #include "mic_in.h"
 #include "brain.h"
@@ -66,6 +67,8 @@ static void handleCommand(String line) {
     } else {
       Serial.println("unknown chord, try: chord list");
     }
+  } else if (line == "agenda" || line.startsWith("agenda ")) {
+    Agenda::command(line.length() > 6 ? line.substring(7) : String());
   } else if (line == "rule" || line.startsWith("rule ")) {
     Rules::command(line.length() > 4 ? line.substring(5) : String());
   } else if (line == "tone") {
@@ -178,7 +181,7 @@ static void handleCommand(String line) {
     Audio::setVolume(line.substring(4).toFloat());
     Serial.printf("volume -> %.2f\n", Audio::volume());
   } else {
-    Serial.println("commands: emo <name> | emo list | chord <name> | chord list | vol <0-1> | tone | mic on | mic off | listen | playback | ask <text> | look [question] | snap | res [vga|svga|xga|sxga|uxga] | say <text> | ttsmodel <slug> [rate] [voice] | llm [local|cloud|test|url <u>] | fx [...] | wake [...] | web [on|off] | save | sd | log [on|off|tail [bytes]] | rule [list|add|on|off|del|test|clear|sources] | memory | forget <n|all> | history clear | persona reload|reset | status");
+    Serial.println("commands: emo <name> | emo list | chord <name> | chord list | vol <0-1> | tone | mic on | mic off | listen | playback | ask <text> | look [question] | snap | res [vga|svga|xga|sxga|uxga] | say <text> | ttsmodel <slug> [rate] [voice] | llm [local|cloud|test|url <u>] | fx [...] | wake [...] | web [on|off] | save | sd | log [on|off|tail [bytes]] | rule [list|add|on|off|del|test|clear|sources] | agenda [refresh] | memory | forget <n|all> | history clear | persona reload|reset | status");
   }
 }
 
@@ -232,6 +235,7 @@ void setup() {
   Audio::play(Chord::Hello);  // boot chime: lets you test the speaker without typing commands
   Brain::begin();
   Telegram::begin();
+  Agenda::begin();  // calendar reminders: refreshes from the TARS server in the background
   Rules::begin();  // after the SD card and Telegram: rules load from the card and alerts go out through the bot
   Web::begin(digitalRead(PIN_BUTTON) != buttonIdle);  // holding the button at power-on skips the web server
   printEmotions();

@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include <ArduinoJson.h>
 #include "emotion.h"
 
 // Brain: audio/text/picture in -> LLM (TARS persona) -> emotion + reply -> TTS -> speaker. Cloud = OpenRouter, local = the TARS server.
@@ -30,6 +31,7 @@ void setLocal(bool on);
 bool local();
 bool setLocalServer(const String& url);          // http://host[:port] of tars_server.py; false = rejected
 void getLocalServer(String& url);
+int serverGet(const char* path, JsonDocument& out, uint32_t timeoutMs = 5000);  // authenticated GET on the TARS server; HTTP code, <= 0 = unreachable
 bool probeLocal(String& message);                // blocking check of the TARS server (about 4 s at worst)
 // Long-term memory lives on the Mac only (works in cloud mode too, as long as the server is reachable).
 int memoryCount();                               // last known number of facts, -1 = unknown

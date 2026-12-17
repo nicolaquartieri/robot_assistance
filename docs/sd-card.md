@@ -49,3 +49,5 @@ if you don't want that.
 - The SD driver and writer task use a few KB of internal RAM. Check `wake` or `sd` after flashing; TLS needs the remaining heap.
 - Without a card the web panel still runs (settings and camera work), but shows only a fallback page, and photos cannot be saved.
 - A pulled or failing card is handled: writes are dropped and counted (`sd`), everything else keeps working until reboot.
+
+- `/tars/agenda.json`: the cached calendar events (start, end, title) used by `event` rules, rewritten after every fetch. It holds meeting titles, so keep the card private. Delete it to forget them.

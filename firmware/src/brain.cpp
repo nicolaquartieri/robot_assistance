@@ -897,6 +897,8 @@ int serverCall(const char* path, const String* body, JsonDocument& out, uint32_t
 }
 }  // namespace
 
+int serverGet(const char* path, JsonDocument& out, uint32_t timeoutMs) { return serverCall(path, nullptr, out, timeoutMs); }
+
 // GET /health on the TARS server: reachable, and how many facts it remembers.
 bool probeLocal(String& message) {
   String url;
