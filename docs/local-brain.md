@@ -1,6 +1,6 @@
 # Local brain (the TARS server on the Mac)
 
-TARS can hear, think, remember and speak with software running on the Mac instead of OpenRouter. The Mac runs `tars_server.py` (a copy is in `server/`; the working copy lives in `~/workspace/tars_voice/`). The robot talks to it over plain HTTP on the home network.
+TARS can hear, think, remember and speak with software running on the Mac instead of OpenRouter. The Mac runs `tars_server.py` (in `server/`; start it from that folder, because the memory, voice sample and settings are found by relative path). The robot talks to it over plain HTTP on the home network.
 
 ## The architecture in one picture
 
@@ -51,7 +51,7 @@ The face (emotion) and the on-device voice effect (`fx`) work the same in both m
    TARS_TOKEN=<token>
    ```
    ```bash
-   cd ~/workspace/tars_voice && .venv/bin/python tars_server.py
+   cd ~/workspace/robot_assistance/server && .venv/bin/python tars_server.py
    ```
    Restart it whenever `tars_server.py` or `.env` changes. The Mac must stay awake. Without a token the server prints a warning and accepts anyone on the network. A variable set in the shell wins over `.env`.
 3. The address is `LLM_LOCAL_URL` in `firmware/include/config.h` (`http://192.168.1.25:8000`). Give the Mac a fixed address on the router.

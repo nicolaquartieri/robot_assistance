@@ -32,3 +32,7 @@ credentials.json
 token.json
 
 server/TARS--notes
+
+# Python
+__pycache__/
+*.pyc
