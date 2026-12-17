@@ -11,3 +11,8 @@ torch==2.15.0
 # Google Calendar (read only), see calendar_google.py
 google-api-python-client==2.204.1
 google-auth-oauthlib==1.6.0
+# Needed by coqui-tts but not pulled in by it; transformers is pinned below 5 (XTTS breaks on 5.x)
+torchaudio==2.11.1
+torchcodec==1.0.0
+transformers==4.57.3
+six==1.17.0
