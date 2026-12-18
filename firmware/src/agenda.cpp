@@ -24,6 +24,8 @@ SemaphoreHandle_t lock = nullptr;
 long localDay(time_t t) { return (long)((t + (time_t)Store::tzOffsetMin() * 60) / 86400); }
 int localMinutes(time_t t) { return (int)(((t + (time_t)Store::tzOffsetMin() * 60) / 60) % 1440); }
 
+Store::Written lastSave;
+
 // Caller holds the lock. Keeps the list on the card, titles included: it is the robot's own storage.
 void save() {
   if (!Store::ready()) return;
@@ -38,7 +40,7 @@ void save() {
   }
   String out;
   serializeJson(d, out);
-  Store::replace(FILE_PATH, out);
+  lastSave = Store::replaceTracked(FILE_PATH, out);
 }
 
 void load() {
@@ -90,8 +92,11 @@ bool refresh() {
   }
   fetchedAt = time(nullptr);
   save();  // every successful fetch replaces the card copy
+  const int kept = nEvents;
   xSemaphoreGive(lock);
-  Store::event("agenda: %d event(s) fetched", nEvents);
+  const int sent = d["events"].as<JsonArray>().size();
+  const bool saved = !Store::ready() || Store::verify(FILE_PATH, lastSave);  // the copy on the card must be what we just kept
+  Store::event("agenda: %d event(s) fetched, %d kept%s%s", sent, kept, sent > kept ? " (list is full, the rest is ignored)" : "", saved ? "" : ", NOT saved to the SD card");
   return true;
 }
 

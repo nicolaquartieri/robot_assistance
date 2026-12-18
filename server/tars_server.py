@@ -98,9 +98,17 @@ def load_settings() -> dict:
             pass
     return default_settings
 
-def save_settings(settings: dict):
+def save_settings(settings: dict) -> bool:
+    """Writes the sliders and reads the file back: True only when what is on disk equals what was meant to be saved."""
     with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
         json.dump(settings, f, indent=2)
+    try:
+        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+            ok = json.load(f) == settings
+    except Exception:
+        ok = False
+    print(f"[verify] settings file: {'matches what was saved' if ok else 'MISMATCH, the file does not hold what was saved'}")
+    return ok
 
 def retrieve_relevant_memories(query: str, top_k: int = 5) -> list[str]:
     count = memory_collection.count()
@@ -115,25 +123,33 @@ def retrieve_relevant_memories(query: str, top_k: int = 5) -> list[str]:
     distances = results.get("distances", [[]])[0]
     return [doc for doc, dist in zip(docs, distances) if dist < 0.65]
 
-def store_fact_deduped(fact: str):
+def store_fact_deduped(fact: str) -> bool:
+    """Stores the fact (or refreshes a near-duplicate) and reads it back: True only when the memory really holds that text."""
     vec = embed_text(fact)
+    fact_id = None
     if memory_collection.count() > 0:
         existing = memory_collection.query(query_embeddings=[vec], n_results=1)
         if existing["distances"][0][0] < 0.18:
-            old_id = existing["ids"][0][0]
+            fact_id = existing["ids"][0][0]
             memory_collection.update(
-                ids=[old_id],
+                ids=[fact_id],
                 embeddings=[vec],
                 documents=[fact],
                 metadatas=[{"updated_at": time.time()}],
             )
-            return
-    memory_collection.add(
-        ids=[str(uuid.uuid4())],
-        embeddings=[vec],
-        documents=[fact],
-        metadatas=[{"created_at": time.time()}],
-    )
+    if fact_id is None:
+        fact_id = str(uuid.uuid4())
+        memory_collection.add(
+            ids=[fact_id],
+            embeddings=[vec],
+            documents=[fact],
+            metadatas=[{"created_at": time.time()}],
+        )
+    stored = memory_collection.get(ids=[fact_id]).get("documents") or []
+    ok = bool(stored) and stored[0] == fact
+    if not ok:
+        print(f"[verify] memory: MISMATCH, {fact!r} is not what the memory holds")
+    return ok
 
 def update_memory_background(user_text: str, assistant_reply: str):
     """Extracts new facts into ChromaDB and updates slider settings asynchronously."""
@@ -168,15 +184,20 @@ Only durable facts about the person qualify (name, family, pets, work, hobbies, 
                                 if k in ("Humor", "Honesty", "Discretion")}
                 new_settings = {**current_settings, **new_settings}
             if isinstance(new_settings, dict) and new_settings != current_settings:
-                save_settings(new_settings)
-                print(f"[Settings saved]: {new_settings}")
+                if save_settings(new_settings):
+                    print(f"[Settings saved]: {new_settings}")
+                else:
+                    print(f"[Settings NOT saved]: {new_settings}")
 
             for fact in parsed.get("new_facts", []):
                 if isinstance(fact, str) and fact.strip():
-                    store_fact_deduped(fact.strip())
-                    print(f"[Vector memory stored]: {fact.strip()}")
-        except Exception:
-            pass
+                    if store_fact_deduped(fact.strip()):
+                        print(f"[Vector memory stored]: {fact.strip()}")
+                    else:
+                        print(f"[Vector memory NOT stored]: {fact.strip()}")
+        except Exception as e:
+            # never silent: a failed memory update used to vanish without a trace
+            print(f"[memory update failed] {type(e).__name__}: {e}")
 
     threading.Thread(target=worker, daemon=True).start()
 

@@ -95,8 +95,10 @@ Outcome run(const String& name, JsonVariantConst args, bool silent) {
     char stamp[24];
     Store::timestampName(stamp, sizeof(stamp));
     const String file = String(stamp) + "_" + Camera::resolution() + ".jpg";
-    Store::replace((String("/tars/photos/") + file).c_str(), (const char*)jpg, len);
+    const String path = String("/tars/photos/") + file;
+    const bool onCard = Store::replaceVerified(path.c_str(), (const char*)jpg, len);  // read back from the card before saying "saved"
     Camera::release();
+    if (!onCard) { o.result = "the photo could not be written to the SD card"; return o; }
     Store::event("agent: photo saved %s (%u KB)", file.c_str(), (unsigned)(len / 1024));
     o.ok = true;
     o.result = String("saved to the SD card as ") + file;
@@ -104,15 +106,20 @@ Outcome run(const String& name, JsonVariantConst args, bool silent) {
     if (!args["percent"].is<int>()) { o.result = "percent must be a whole number from 0 to 100"; return o; }
     const int pct = constrain(args["percent"].as<int>(), 0, 100);
     Audio::setVolume(pct / 100.0f);
-    o.ok = true;
-    o.result = String("volume is now ") + pct + " percent";
+    const int applied = (int)lroundf(Audio::volume() * 100.0f);  // report what the audio code really holds, not what was asked
+    o.ok = abs(applied - pct) <= 1;
+    o.result = o.ok ? String("volume is now ") + applied + " percent" : String("the volume did not change as asked: it is ") + applied + " percent, not " + pct;
+    Store::event("verify: volume asked %d, applied %d", pct, applied);
   } else if (name == "set_voice_effect") {
     if (!args["enabled"].is<bool>()) { o.result = "enabled must be true or false"; return o; }
     Audio::FxSettings f = Audio::fxGet();
-    f.on = args["enabled"].as<bool>();
+    const bool want = args["enabled"].as<bool>();
+    f.on = want;
     Audio::fxSet(f);
-    o.ok = true;
-    o.result = String("voice effect is now ") + (f.on ? "on" : "off");
+    const bool now = Audio::fxGet().on;  // read back
+    o.ok = now == want;
+    o.result = o.ok ? String("voice effect is now ") + (now ? "on" : "off") : String("the voice effect did not change: it is still ") + (now ? "on" : "off");
+    Store::event("verify: voice effect asked %s, is %s", want ? "on" : "off", now ? "on" : "off");
   } else if (name == "set_wake_word") {
     if (!args["enabled"].is<bool>()) { o.result = "enabled must be true or false"; return o; }
     Wake::setEnabled(args["enabled"].as<bool>());

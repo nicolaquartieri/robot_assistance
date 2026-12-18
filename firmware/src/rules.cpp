@@ -169,6 +169,8 @@ String describe(const Rule& r) {
 }
 
 // ---- persistence ---------------------------------------------------------------------------------------------------
+Store::Written lastSave;
+
 void save() {  // caller holds the lock
   if (!Store::ready()) return;
   JsonDocument d;
@@ -199,8 +201,12 @@ void save() {  // caller holds the lock
   }
   String out;
   serializeJsonPretty(d, out);
-  Store::replace(FILE_PATH, out);
+  lastSave = Store::replaceTracked(FILE_PATH, out);
 }
+
+// Self-check, called after the lock is released: is the file on the card what save() just wrote? Without a card there is
+// nothing to check (the callers already say so).
+bool persisted() { return !Store::ready() || Store::verify(FILE_PATH, lastSave); }
 
 bool validName(const String& n) {
   if (n.isEmpty() || n.length() >= NAME_LEN) return false;
@@ -460,6 +466,7 @@ bool commit(Rule& r, String& msg) {
   Store::event("rule added: %s: %s", r.name, describe(r).c_str());
   msg = String("rule ") + r.name + " added: " + describe(r);
   if (!Store::ready()) msg += ". Note: no SD card, this rule is lost at reboot";
+  else if (!persisted()) msg += ". WARNING: it is active now but could NOT be saved to the SD card, so it will be lost at reboot";
   if (r.src == Gas && millis() < GAS_WARMUP_MS) msg += ". Note: the gas reading is still settling (20-30 minutes after boot), the threshold may be off";
   if (r.hasWindow && nowMinutes() < 0) msg += ". Note: the clock is not set yet (no NTP), this rule will not fire until it is";
   return true;
@@ -593,6 +600,7 @@ bool removeRule(const String& which, String& msg) {
   xSemaphoreGive(lock);
   Store::event("rule %s: deleted", name.c_str());
   msg = "rule " + name + " deleted";
+  if (!persisted()) msg += ". WARNING: the SD card still has the old list, so it will come back at reboot";
   return true;
 }
 
@@ -608,6 +616,7 @@ bool setEnabled(const String& which, bool on, String& msg) {
   xSemaphoreGive(lock);
   Store::event("rule %s: %s", name.c_str(), on ? "on" : "off");
   msg = "rule " + name + (on ? " enabled" : " disabled");
+  if (!persisted()) msg += ". WARNING: the change could NOT be saved to the SD card, so it will revert at reboot";
   return true;
 }
 

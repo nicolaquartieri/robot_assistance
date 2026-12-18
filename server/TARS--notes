@@ -22,3 +22,11 @@ Pending or check:
 Old:
 1. Daily_Summary [on] event <= 7.0 between 07:00-07:01 for 60 s, cooldown 3600 s | now no reading | fired 0 times
      do alert Daily summary
+
+Notes:
+
+Three behaviors to know
+	Rules that can't be saved still work now. If the card write fails, the rule stays active, and the reply says it will be lost at reboot, instead of reporting failure.
+Writes can pause for a moment. Saving a photo or a rule waits up to about 5 seconds for the card, so a slow card means a short pause.
+Not covered yet: the settings file /tars/config.json, the chat history file and the persona file still use plain Store::replace().
+

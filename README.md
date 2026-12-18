@@ -87,6 +87,7 @@ Details: [docs/local-brain.md](docs/local-brain.md). Every request and reply: [d
 | | |
 |---|---|
 | [docs/commands.md](docs/commands.md) | Serial, Telegram and button commands with examples |
+| [docs/self-checks.md](docs/self-checks.md) | How each feature verifies its own result instead of trusting it |
 | [docs/calendar.md](docs/calendar.md) | Google Calendar (read and add events) through the local server |
 | [docs/rules.md](docs/rules.md) | The rule loop: automations that run on the robot |
 | [docs/wiring.md](docs/wiring.md) | Pin map and wiring notes |

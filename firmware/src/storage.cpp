@@ -181,8 +181,42 @@ char* read(const char* path, size_t& len) {
   return buf;
 }
 
-void replace(const char* path, const char* data, size_t len) { enqueue(Op::Replace, path, data, len); }
-void replace(const char* path, const String& s) { enqueue(Op::Replace, path, s.c_str(), s.length()); }
+bool replace(const char* path, const char* data, size_t len) { return enqueue(Op::Replace, path, data, len); }
+bool replace(const char* path, const String& s) { return enqueue(Op::Replace, path, s.c_str(), s.length()); }
+
+static uint32_t checksum(const char* d, size_t n) {  // FNV-1a: enough to tell two file contents apart
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < n; i++) { h ^= (uint8_t)d[i]; h *= 16777619u; }
+  return h;
+}
+
+Written replaceTracked(const char* path, const char* data, size_t len) {
+  Written w;
+  w.len = len;
+  w.sum = checksum(data, len);
+  w.queued = enqueue(Op::Replace, path, data, len);
+  return w;
+}
+Written replaceTracked(const char* path, const String& s) { return replaceTracked(path, s.c_str(), s.length()); }
+
+bool verify(const char* path, const Written& w) {
+  if (!mounted) return false;
+  if (!w.queued) { event("verify: %s NOT QUEUED (write queue full or out of memory)", path); return false; }
+  bool ok = false;
+  size_t got = 0;
+  for (int attempt = 0; attempt < 3 && !ok; attempt++) {  // the writer may still be busy with older operations
+    flush(1500);
+    char* b = read(path, got);
+    ok = b && got == w.len && checksum(b, got) == w.sum;
+    free(b);
+    if (!ok) delay(300);
+  }
+  if (ok) event("verify: %s on the card, %u bytes match", path, (unsigned)w.len);
+  else event("verify: %s MISMATCH (expected %u bytes, card has %u)", path, (unsigned)w.len, (unsigned)got);
+  return ok;
+}
+
+bool replaceVerified(const char* path, const char* data, size_t len) { return verify(path, replaceTracked(path, data, len)); }
 void remove(const char* path) { enqueue(Op::Remove, path, nullptr, 0); }
 
 void event(const char* fmt, ...) {
