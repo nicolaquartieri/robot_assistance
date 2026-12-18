@@ -212,6 +212,10 @@ The list lives in the firmware (`firmware/src/agent.cpp`) and is sent in every `
 | `delete_rule` | `name` | Deletes a rule | `rule warm deleted` |
 | `set_rule_enabled` | `name`, `enabled` (boolean) | Turns a rule on or off | `rule warm disabled` |
 | `get_events` (server) | `from_date`, optional `to_date`, `query` | Reads the Google Calendar, read only; only offered when `token.json` exists on the Mac (see [calendar.md](calendar.md)). The `/agent` and `/agent/confirm` replies then carry `"private": true` and the robot keeps the answer out of its history | not sent to the robot |
+| `propose_event` (server) | `title`, `date` (YYYY-MM-DD), optional `time` (HH:MM, empty = all day), `duration_minutes`, `location`, `notes` | Saves a draft of a Google Calendar event and checks for overlaps; nothing is created. Offered only when the token has the write scope | not sent to the robot |
+| `propose_change` (server) | `action` (`update`/`delete`), `date`, optional `query`, `new_title`, `new_date`, `new_time`, `duration_minutes`, `new_location` | Finds one existing event by day and title words and drafts changing or deleting it; refuses events with other attendees, several matches or events already over | not sent to the robot |
+| `confirm_event` (server) | none | Carries out the draft (create, change or delete); refused in the turn that proposed it | not sent to the robot |
+| `cancel_event` (server) | none | Discards the draft | not sent to the robot |
 | `recall_memory` (server) | `query` (string) | Searches long-term memory on the Mac; never leaves the server | not sent to the robot |
 
 The robot executes only the tools in its own table and validates the arguments itself. There is no raw GPIO access.

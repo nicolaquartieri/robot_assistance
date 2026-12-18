@@ -15,7 +15,7 @@ The thinking can happen in two places, and you switch between them at any time:
 - OLED eyes with 17 emotions that follow the conversation, plus short synthesized chimes.
 - Agent: the model can act on the hardware (take or save a photo, change the volume, voice effect or wake word) and only remembers actions that were confirmed.
 - Rules: a second loop that runs on the robot itself. "Warn me if the room goes above 28 degrees" becomes a rule that watches the sensors and speaks or messages you by itself, even when the Mac is off.
-- Google Calendar (read only): ask what is next or whether you are free. Only the local model on your Mac can read it.
+- Google Calendar: ask what is next or whether you are free, and add, move or delete events by voice after a spoken confirmation. Only the local model on your Mac can reach it.
 - Room sensor: a BME680 reports temperature, humidity, pressure and a raw gas reading, and TARS can answer questions about the room.
 - Camera: ask "what do you see?" and the model asks for a picture and answers from it. Pictures can also be sent to Telegram.
 - Spoken answers with a deep "TARS" voice effect.
@@ -87,7 +87,7 @@ Details: [docs/local-brain.md](docs/local-brain.md). Every request and reply: [d
 | | |
 |---|---|
 | [docs/commands.md](docs/commands.md) | Serial, Telegram and button commands with examples |
-| [docs/calendar.md](docs/calendar.md) | Read-only Google Calendar through the local server |
+| [docs/calendar.md](docs/calendar.md) | Google Calendar (read and add events) through the local server |
 | [docs/rules.md](docs/rules.md) | The rule loop: automations that run on the robot |
 | [docs/wiring.md](docs/wiring.md) | Pin map and wiring notes |
 | [docs/wake-word.md](docs/wake-word.md) | How the wake word works and how to tune it |
