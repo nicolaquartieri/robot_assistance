@@ -332,7 +332,7 @@ void handleBrainTest() {
 void handleSave() {
   if (!allowed(true)) return;
   if (!Store::ready()) { sendError(503, "no SD card"); return; }
-  Settings::save();
+  if (!Settings::save()) { sendError(500, "the settings file on the SD card does not match what was saved"); return; }
   sendOk();
 }
 
@@ -447,8 +447,7 @@ void handlePersonaPut() {
   if (!readBody(in)) return;
   const String text = String(in["text"] | "");
   if (text.length() < 40 || text.length() > 12000) { sendError(400, "persona must be 40-12000 characters"); return; }
-  Store::replace("/tars/persona.txt", text);
-  Store::flush(2000);  // the file must be on the card before it is read back
+  if (!Store::replaceVerified("/tars/persona.txt", text.c_str(), text.length())) { sendError(500, "the persona on the SD card does not match what was sent"); return; }
   if (!Settings::reloadPersona()) { sendError(500, "could not load the saved persona"); return; }
   sendOk();
 }
@@ -519,8 +518,9 @@ void handleSnapshotSave() {
   char stamp[24];
   Store::timestampName(stamp, sizeof(stamp));
   const String name = String(stamp) + "_" + Camera::resolution() + ".jpg";
-  Store::replace((String("/tars/photos/") + name).c_str(), (const char*)jpg, len);
+  const bool onCard = Store::replaceVerified((String("/tars/photos/") + name).c_str(), (const char*)jpg, len);
   free(jpg);
+  if (!onCard) { sendError(500, "the photo could not be written to the SD card"); return; }
   Store::event("web: photo saved %s (%u KB)", name.c_str(), (unsigned)(len / 1024));
   JsonDocument d;
   d["ok"] = true;

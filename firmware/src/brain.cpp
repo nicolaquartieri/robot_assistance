@@ -463,6 +463,9 @@ Err agentTurn(const Job& j, bool remote, Reply& out) {
 
 constexpr const char* HISTORY_FILE = "/tars/history.json";
 
+Store::Written histWritten;
+bool histPending = false;
+
 void saveHistory() {
   if (!Store::ready()) return;
   JsonDocument d;
@@ -474,7 +477,15 @@ void saveHistory() {
   }
   String out;
   serializeJson(d, out);
-  Store::replace(HISTORY_FILE, out);
+  histWritten = Store::replaceTracked(HISTORY_FILE, out);
+  histPending = true;
+}
+
+// Called once the answer is out, so the read-back never delays the reply. Logs "verify: /tars/history.json ..." either way.
+void verifyHistory() {
+  if (!histPending) return;
+  histPending = false;
+  Store::verify(HISTORY_FILE, histWritten);
 }
 
 void loadHistory() {
@@ -710,6 +721,7 @@ void process() {
     if (remote) {  // the reply goes to the chat; the face still reacts, the speaker stays silent
       job.onReply(r.text, r.emotion, true, shot ? jpg : nullptr, shot ? len : 0);
       if (shot) Camera::release();
+      verifyHistory();
       vTaskDelay(pdMS_TO_TICKS(1500));
       Eyes::set(Emotion::Neutral);
       stateNow = Brain::State::Idle;
@@ -724,6 +736,7 @@ void process() {
   }
   stateNow = Brain::State::Speaking;
   waitAudioIdle();
+  verifyHistory();
   Eyes::set(Emotion::Neutral);
   stateNow = Brain::State::Idle;
 }
@@ -974,6 +987,7 @@ void clearHistory() {
   histCount = 0;
   for (int i = 0; i < HISTORY_MAX_TURNS; i++) histUser[i] = histBot[i] = String();
   saveHistory();
+  verifyHistory();
   JsonDocument d, b;
   b["session"] = LOCAL_SESSION;
   String body;

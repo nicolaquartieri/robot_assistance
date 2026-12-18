@@ -26,8 +26,8 @@ void ensureLock() {
 }  // namespace
 
 namespace Settings {
-void save() {
-  if (!Store::ready()) { Serial.println("SD: no card, nothing saved"); return; }
+bool save() {
+  if (!Store::ready()) { Serial.println("SD: no card, nothing saved"); return false; }
   JsonDocument d;
   d["volume"] = Audio::volume();
   const Audio::FxSettings f = Audio::fxGet();
@@ -62,8 +62,9 @@ void save() {
   d["web"]["enabled"] = Web::enabled();
   String out;
   serializeJsonPretty(d, out);
-  Store::replace(CONFIG, out);
-  Serial.println("settings: saved to /tars/config.json");
+  const bool onCard = Store::replaceVerified(CONFIG, out.c_str(), out.length());  // read back from the card before saying "saved"
+  Serial.println(onCard ? "settings: saved to /tars/config.json" : "settings: NOT saved, /tars/config.json on the card does not match");
+  return onCard;
 }
 
 void load() {
@@ -128,9 +129,9 @@ bool reloadPersona() {
   size_t len;
   char* txt = Store::read(PERSONA_FILE, len);
   if (!txt) {  // first run: write the compiled persona as a working copy to edit
-    Store::replace(PERSONA_FILE, PERSONA, strlen(PERSONA));
-    Serial.println("settings: wrote /tars/persona.txt from the built-in persona");
-    return true;
+    const bool onCard = Store::replaceVerified(PERSONA_FILE, PERSONA, strlen(PERSONA));
+    Serial.println(onCard ? "settings: wrote /tars/persona.txt from the built-in persona" : "settings: could NOT write /tars/persona.txt");
+    return true;  // the compiled persona stays active either way
   }
   if (len < 40 || len > PERSONA_MAX) {
     Serial.printf("settings: persona.txt is %u bytes (need 40..%u), keeping the current persona\n", (unsigned)len, (unsigned)PERSONA_MAX);
@@ -149,7 +150,8 @@ bool reloadPersona() {
 
 bool resetPersona() {
   if (!Store::ready()) return false;
-  Store::replace(PERSONA_FILE, PERSONA, strlen(PERSONA));
+  const bool onCard = Store::replaceVerified(PERSONA_FILE, PERSONA, strlen(PERSONA));
+  if (!onCard) return false;  // the file on the card would still hold the old text and come back at the next boot
   ensureLock();
   xSemaphoreTake(lock, portMAX_DELAY);
   free(personaNext);
