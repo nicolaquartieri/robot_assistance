@@ -6,6 +6,7 @@
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include "yielding_client.h"
+#include "tls_mem.h"
 #include "audio_out.h"
 #include "brain.h"
 #include "config.h"
@@ -63,6 +64,15 @@ void onReply(const String& text, Emotion e, bool ok, const uint8_t* jpeg, size_t
 
 // One Bot API call on the shared keep-alive connection. Returns the HTTP status (<= 0 on transport errors).
 int call(const char* method, const String& query, const String* body, String& out) {
+  if (!client.connected() && !TlsMem::enough()) {  // a new TLS session cannot be built: don't even try
+    static uint32_t lastNote = 0;
+    if (millis() - lastNote > 60000) {
+      lastNote = millis();
+      Serial.printf("telegram: not enough internal RAM for TLS (free %u KB, largest block %u KB), waiting\n", (unsigned)TlsMem::freeKb(), (unsigned)TlsMem::largestKb());
+      Store::event("telegram: TLS skipped, internal RAM free %u KB, largest block %u KB", (unsigned)TlsMem::freeKb(), (unsigned)TlsMem::largestKb());
+    }
+    return -100;
+  }
   http.begin(client, BASE + "/" + method + query);
   http.setReuse(true);
   http.setConnectTimeout(8000);
@@ -76,7 +86,10 @@ int call(const char* method, const String& query, const String* body, String& ou
   }
   if (code > 0) out = http.getString();
   http.end();
-  if (code <= 0) client.stop();  // never reuse a connection in an unknown state
+  if (code <= 0) {
+    client.stop();  // never reuse a connection in an unknown state
+    Serial.printf("telegram: %s failed (%d), internal RAM free %u KB, largest block %u KB\n", method, code, (unsigned)TlsMem::freeKb(), (unsigned)TlsMem::largestKb());
+  }
   return code;
 }
 

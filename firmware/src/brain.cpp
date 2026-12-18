@@ -13,6 +13,7 @@
 #include "secrets.h"
 #include "settings.h"
 #include "storage.h"
+#include "tls_mem.h"
 
 extern const uint8_t rootca_crt_bundle_start[] asm("_binary_x509_crt_bundle_start");
 extern const uint8_t rootca_crt_bundle_end[] asm("_binary_x509_crt_bundle_end");
@@ -305,7 +306,8 @@ Err chat(const Job& j, Reply& out) {
   if (code != 200) {
     Serial.printf("LLM error: HTTP %d (%s)\n%s\n", code, code < 0 ? HTTPClient::errorToString(code).c_str() : "",
                   resp.substring(0, 300).c_str());
-    Store::event("LLM error (cloud): HTTP %d %s", code, code < 0 ? HTTPClient::errorToString(code).c_str() : "");
+    Store::event("LLM error (cloud): HTTP %d %s, internal RAM free %u KB, largest block %u KB", code, code < 0 ? HTTPClient::errorToString(code).c_str() : "",
+                 (unsigned)TlsMem::freeKb(), (unsigned)TlsMem::largestKb());
     return classify(code);
   }
   JsonDocument r;
@@ -830,6 +832,7 @@ void tick() {
 bool busy() { return jobBusy || Audio::busy(); }
 void prewarm() {
   if (!worker || jobBusy) return;
+  if (useLocal) return;  // the local brain is plain HTTP: a TLS handshake here only wastes ~35 KB of internal RAM and fails (-32512)
   warmReq = true;
   xTaskNotifyGive(worker);
 }
