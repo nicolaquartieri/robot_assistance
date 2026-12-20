@@ -37,3 +37,8 @@ server/TARS--notes
 # Python
 __pycache__/
 *.pyc
+server/token_gmail.json
+server/token*.json*
+
+# Other Docs
+ignore_folder/

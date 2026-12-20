@@ -7,6 +7,8 @@ A feature never reports success because a call returned or because the model sai
 | Calendar create / change | Google's stored title, start, end and place against the request | TARS says it failed |
 | Calendar delete | the event is really gone (404 or cancelled) | TARS says it failed |
 | Calendar, model claims a change without a tool call | no calendar tool ran in the turn | the answer is rejected, the model is asked again |
+| Gmail draft | after creating it, the draft is read back from Gmail: it is in Drafts, not SENT, same recipients, subject and text (and the same conversation for a reply) | TARS says it failed and tells you to check Gmail Drafts |
+| Gmail list / read | the numbered list remembered equals the one shown; the message Gmail returns is the one asked for | TARS says the inbox could not be read |
 | Photo saved to the SD card | the file on the card has the same length and checksum | the tool fails: "could not be written to the SD card" |
 | Rules (add, delete, on/off) | `/tars/rules.json` on the card matches what was just written | the rule works now, but the answer carries a WARNING that it will not survive a reboot |
 | Agenda | the cached list on the card matches the one kept in RAM; events sent vs kept | logged as `NOT saved` / `list is full` |
